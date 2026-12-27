@@ -1,15 +1,16 @@
 // ==UserScript==
 // @name         PixlTuner
 // @namespace    https://github.com/terybery4534231/pixeltuner.top
-// @version      1.1.0
-// @description  Floating mod hub for pixlbricks.com with live sliders.
+// @version      1.2.1
+// @description  Floating mod hub for pixlbricks.com (stealth + deep hooks + sliders + version badges)
 // @match        https://pixlbricks.com/*
 // @match        https://www.pixlbricks.com/*
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
 // @connect      raw.githubusercontent.com
-// @run-at       document-idle
+// @run-at       document-start
 // @license      GPL-3.0
 // ==/UserScript==
 
@@ -18,42 +19,34 @@
   if (window.__pbtuner) return;
   window.__pbtuner = 1;
 
-  const W = unsafeWindow;
+  const W  = unsafeWindow;
   const LS = W.localStorage;
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.1';
 
-  // ── storage namespace ──
   const PREFIX       = 'pbt_';
   const LS_STATE     = PREFIX + 'state';
   const LS_INSTALLED = PREFIX + 'installed';
   const LS_ACTIVE    = PREFIX + 'active';
-  const LS_OPT       = PREFIX + 'opt_';   // + mod id
-  const LS_SET       = PREFIX + 'set_';   // + mod id + '_' + key
+  const LS_OPT       = PREFIX + 'opt_';
+  const LS_SET       = PREFIX + 'set_';
 
-  // ── repo URLs ──
   const BASE       = 'https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/';
   const MODS_DIR   = BASE + 'mods/';
   const ROOT_URL   = BASE + 'script';
   const STORE_URLS = [MODS_DIR + 'store', MODS_DIR + 'store.json'];
   const ALLOWED    = [MODS_DIR, ROOT_URL];
 
-  // ── safe localStorage helpers (page storage) ──
-  const lsGet = (k, fb = null) => {
-    try { const v = LS.getItem(k); return v === null ? fb : v; } catch { return fb; }
-  };
+  const lsGet = (k, fb = null) => { try { const v = LS.getItem(k); return v === null ? fb : v; } catch { return fb; } };
   const lsSet = (k, v) => { try { LS.setItem(k, String(v)); } catch {} };
   const lsDel = (k) => { try { LS.removeItem(k); } catch {} };
 
-  // ── state ──
-  let state = { minimized: false, pos: null, tab: 'mods' };
+  let state = { minimized: false, pos: null, tab: 'mods', ghost: false, stealth: true };
   try { Object.assign(state, JSON.parse(lsGet(LS_STATE, '{}'))); } catch {}
 
   let installed = [];
   try { installed = JSON.parse(lsGet(LS_INSTALLED, '[]')); } catch {}
-
   let active = {};
   try { active = JSON.parse(lsGet(LS_ACTIVE, '{}')); } catch {}
-
   let mods = [];
   let updateAvailable = false;
   let latestScriptCode = '';
@@ -62,15 +55,127 @@
   const saveInstalled = () => lsSet(LS_INSTALLED, JSON.stringify(installed));
   const saveActive    = () => lsSet(LS_ACTIVE, JSON.stringify(active));
 
-  // ── GM fetch ──
+  // ============================================================
+  //  EARLY HOOKS
+  // ============================================================
+  function injectRaw(code, target) {
+    try {
+      const t = target || document.head || document.documentElement;
+      if (!t) return false;
+      const s = document.createElement('script');
+      s.textContent = code;
+      t.appendChild(s);
+      s.remove();
+      return true;
+    } catch { return false; }
+  }
+
+  const EARLY_HOOK = `
+  (function(){
+    if (window.__pbt_early) return;
+    window.__pbt_early = 1;
+    window.__pbt_hooks = { ws: [], wsSend: [], wsRecv: [], listeners: [], raf: [], canvas: [] };
+    window.__pbt_listener_refs = [];
+    window.__pbt_rafCount = 0;
+
+    try {
+      const OrigWS = window.WebSocket;
+      if (OrigWS) {
+        function WrappedWS(url, protocols) {
+          try { window.__pbt_hooks.ws.push({ url: String(url), t: Date.now() }); } catch(e){}
+          const ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+          try {
+            const origSend = ws.send.bind(ws);
+            ws.send = function(data) {
+              try {
+                const d = typeof data === 'string' ? data.slice(0, 300) : '[bin]';
+                window.__pbt_hooks.wsSend.push({ data: d });
+                if (window.__pbt_hooks.wsSend.length > 120) window.__pbt_hooks.wsSend.shift();
+              } catch(e){}
+              return origSend(data);
+            };
+            ws.addEventListener('message', ev => {
+              try {
+                const d = typeof ev.data === 'string' ? ev.data.slice(0, 300) : '[bin]';
+                window.__pbt_hooks.wsRecv.push({ data: d });
+                if (window.__pbt_hooks.wsRecv.length > 120) window.__pbt_hooks.wsRecv.shift();
+              } catch(e){}
+            });
+          } catch(e){}
+          return ws;
+        }
+        WrappedWS.prototype = OrigWS.prototype;
+        WrappedWS.CONNECTING = OrigWS.CONNECTING;
+        WrappedWS.OPEN = OrigWS.OPEN;
+        WrappedWS.CLOSING = OrigWS.CLOSING;
+        WrappedWS.CLOSED = OrigWS.CLOSED;
+        window.WebSocket = WrappedWS;
+      }
+    } catch(e){}
+
+    try {
+      const origAdd = EventTarget.prototype.addEventListener;
+      EventTarget.prototype.addEventListener = function(type, fn, opts) {
+        try {
+          if (typeof fn === 'function') {
+            const id = (this && this.id) ? '#' + this.id : (this === window ? 'window' : this === document ? 'document' : (this && this.tagName ? this.tagName.toLowerCase() : ''));
+            const interestingTypes = ['keydown','keyup','pointerdown','pointermove','pointerup','touchstart','touchmove','touchend','mousedown','mousemove'];
+            const interestingIds = ['jumpBtn','stick','knob','game','lockBtn'];
+            const isInteresting = interestingTypes.includes(type) || interestingIds.includes(this && this.id) || (this && this.tagName === 'CANVAS');
+            if (isInteresting) {
+              if (window.__pbt_hooks.listeners.length < 100) {
+                window.__pbt_hooks.listeners.push({ target: id, type, code: String(fn).slice(0, 700) });
+              }
+              window.__pbt_listener_refs.push({ target: id, type, fn, el: this });
+              if (window.__pbt_listener_refs.length > 120) window.__pbt_listener_refs.shift();
+            }
+          }
+        } catch(e){}
+        return origAdd.call(this, type, fn, opts);
+      };
+    } catch(e){}
+
+    try {
+      const origRaf = window.requestAnimationFrame;
+      window.requestAnimationFrame = function(cb) {
+        window.__pbt_rafCount++;
+        try {
+          if (window.__pbt_hooks.raf.length < 12 && typeof cb === 'function') {
+            window.__pbt_hooks.raf.push(String(cb).slice(0, 600));
+          }
+        } catch(e){}
+        return origRaf.call(window, cb);
+      };
+    } catch(e){}
+
+    try {
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+        const ctx = origGetContext.call(this, type, attrs);
+        try {
+          if (window.__pbt_hooks.canvas.length < 6) {
+            window.__pbt_hooks.canvas.push({ id: this.id, w: this.width, h: this.height, type });
+          }
+        } catch(e){}
+        return ctx;
+      };
+    } catch(e){}
+  })();
+  `;
+
+  if (!injectRaw(EARLY_HOOK)) {
+    document.addEventListener('readystatechange', () => injectRaw(EARLY_HOOK), { once: true });
+  }
+
+  // ============================================================
+  //  GM fetch / inject bridge
+  // ============================================================
   const xhr = W.GM_xmlhttpRequest || GM_xmlhttpRequest;
   function fetchText(url) {
     return new Promise((res, rej) => {
       if (!ALLOWED.some(p => url.startsWith(p))) return rej('URL blocked');
       xhr({
-        method: 'GET',
-        url: url + '?t=' + Date.now(),
-        timeout: 12000,
+        method: 'GET', url: url + '?t=' + Date.now(), timeout: 12000,
         onload: r => (r.status >= 200 && r.status < 300) ? res(r.responseText) : rej('HTTP ' + r.status),
         onerror: () => rej('Net error')
       });
@@ -78,18 +183,17 @@
   }
 
   async function fetchStore() {
-    let lastErr = 'unknown';
+    let lastErr;
     for (const u of STORE_URLS) {
       try {
         const txt = await fetchText(u);
-        const parsed = JSON.parse(txt);
-        if (Array.isArray(parsed)) return parsed;
+        const p = JSON.parse(txt);
+        if (Array.isArray(p)) return p;
       } catch (e) { lastErr = e; }
     }
-    throw lastErr;
+    throw lastErr || 'store fail';
   }
 
-  // ── inject code into page context ──
   function inject(code) {
     return new Promise(resolve => {
       const evt = 'pbt_inject_' + Math.random().toString(36).slice(2);
@@ -101,20 +205,19 @@
     });
   }
 
-  // ── page-context bridge for mods ──
-  inject(`
-    window.__pbtDownloadFile = function(url, name, onSuccess, onError) {
-      const id = Math.random().toString(36).slice(2);
-      (window.__pbt_dl = window.__pbt_dl || {})[id] = { onSuccess, onError };
-      window.dispatchEvent(new CustomEvent('pbt_hub_download', { detail: { url, name, id } }));
-    };
-    window.__pbtModCleanup = window.__pbtModCleanup || {};
-    window.__pbtNotifySetting = function(mod, key, value) {
-      window.dispatchEvent(new CustomEvent('pbt:settingchange', {
-        detail: { mod, key, value }
-      }));
-    };
-  `);
+  function injectBridge() {
+    injectRaw(`
+      window.__pbtDownloadFile = function(url, name, onSuccess, onError) {
+        const id = Math.random().toString(36).slice(2);
+        (window.__pbt_dl = window.__pbt_dl || {})[id] = { onSuccess, onError };
+        window.dispatchEvent(new CustomEvent('pbt_hub_download', { detail: { url, name, id } }));
+      };
+      window.__pbtModCleanup = window.__pbtModCleanup || {};
+      window.__pbtNotifySetting = function(mod, key, value) {
+        window.dispatchEvent(new CustomEvent('pbt:settingchange', { detail: { mod, key, value } }));
+      };
+    `);
+  }
 
   window.addEventListener('pbt_hub_download', e => {
     const { url, id } = e.detail;
@@ -137,7 +240,6 @@
     inject(`if (window.__pbtNotifySetting) window.__pbtNotifySetting(${JSON.stringify(modId)}, ${JSON.stringify(key)}, ${JSON.stringify(String(value))});`);
   }
 
-  // ── update check ──
   (async () => {
     try {
       const code = await fetchText(ROOT_URL);
@@ -145,17 +247,46 @@
       const m = code.match(/@version\s+([0-9.]+)/);
       if (m && m[1] && m[1] !== VERSION) {
         updateAvailable = true;
-        window._pbtUpdateTabs?.();
+        W._pbtUpdateTabs?.();
       }
     } catch {}
   })();
 
   // ============================================================
+  //  Version extraction (NEW in 1.2.1)
+  // ============================================================
+  function extractVersion(code) {
+    // 1) @version metadata (best)
+    let m = code.match(/@version\s+([0-9][0-9.a-z-]*)/i);
+    if (m) return m[1];
+    // 2) vN.N.N
+    m = code.match(/\bv(\d+(?:\.\d+)+)\b/i);
+    if (m) return m[1];
+    // 3) vN (e.g. "Mod v2")
+    m = code.match(/\bv(\d+)\b/i);
+    if (m) return m[1];
+    return null;
+  }
+
+  async function resolveVersion(mod) {
+    if (mod.version) return mod.version;
+    if (mod._version) return mod._version;
+    if (mod._versionPending) return mod._versionPending;
+    mod._versionPending = (async () => {
+      try {
+        const code = await fetchText(mod.url);
+        const v = extractVersion(code);
+        if (v) mod._version = v;
+        return v;
+      } catch { return null; }
+      finally { delete mod._versionPending; }
+    })();
+    return mod._versionPending;
+  }
+
+  // ============================================================
   //  UI
   // ============================================================
-
-  document.getElementById('pbt-panel')?.remove();
-  document.getElementById('pbt-pill')?.remove();
   let panel = null, pill = null;
 
   const mkBtn = (txt, bg, col, pad) => {
@@ -169,6 +300,89 @@
     const n = Number(v);
     if (Number.isNaN(n)) return String(v);
     return (Math.abs(n - Math.round(n)) < 0.001) ? String(n) : n.toFixed(1);
+  }
+
+  function applyPillStyle(el) {
+    const n = installed.filter(id => active[id] !== false).length;
+    if (state.stealth) {
+      el.textContent = '•';
+      el.title = '';
+      el.style.cssText = `
+        position: fixed; z-index: 2147483647;
+        min-width: 22px; height: 22px; padding: 0 5px;
+        background: rgba(20,22,24,.25);
+        color: rgba(255,255,255,.45);
+        border: 1px solid rgba(255,255,255,.1);
+        border-radius: 11px;
+        display: flex; align-items: center; justify-content: center;
+        cursor: pointer; font-size: 11px; font-weight: 700;
+        font-family: ui-monospace, Menlo, Consolas, monospace;
+        user-select: none; touch-action: none;
+      `;
+    } else {
+      el.textContent = n > 0 ? `⚡ ${n}` : '⚡';
+      el.title = 'PixlTuner';
+      el.style.cssText = `
+        position: fixed; z-index: 2147483647;
+        min-width: 40px; height: 40px; padding: 0 10px;
+        background: #141414; color: #4ade80;
+        border: 1px solid #333; border-radius: 20px;
+        display: flex; align-items: center; justify-content: center;
+        cursor: pointer; font-size: 14px; font-weight: 700;
+        font-family: ui-monospace, Menlo, Consolas, monospace;
+        box-shadow: 0 4px 12px rgba(0,0,0,.6);
+        user-select: none; touch-action: none;
+      `;
+    }
+    if (state.pos && state.pos.x !== null) {
+      el.style.left = state.pos.x + 'px';
+      el.style.top  = state.pos.y + 'px';
+      el.style.right = 'auto';
+    } else {
+      el.style.right = '6px';
+      el.style.top   = '48%';
+    }
+  }
+
+  function createPill() {
+    if (state.ghost && state.minimized) return;
+    pill = document.createElement('div');
+    pill.id = 'pbt-pill';
+    applyPillStyle(pill);
+
+    pill.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      const r = pill.getBoundingClientRect();
+      const start = { x: e.clientX, y: e.clientY };
+      const origin = { x: r.left, y: r.top };
+      let moved = false;
+
+      function onMove(ev) {
+        const dx = ev.clientX - start.x;
+        const dy = ev.clientY - start.y;
+        if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+        const nx = Math.max(0, Math.min(window.innerWidth  - pill.offsetWidth,  origin.x + dx));
+        const ny = Math.max(0, Math.min(window.innerHeight - pill.offsetHeight, origin.y + dy));
+        pill.style.left = nx + 'px';
+        pill.style.top  = ny + 'px';
+        pill.style.right = 'auto';
+      }
+      function onUp() {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        if (!moved) {
+          state.minimized = false; saveState(); applyState();
+        } else {
+          const r = pill.getBoundingClientRect();
+          state.pos = { x: r.left, y: r.top };
+          saveState();
+        }
+      }
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+
+    document.body.appendChild(pill);
   }
 
   function createPanel() {
@@ -190,33 +404,20 @@
       panel.style.left = state.pos.x + 'px';
       panel.style.top  = state.pos.y + 'px';
     } else {
-      panel.style.right = '12px';
-      panel.style.top   = '100px';
+      panel.style.right = '8px';
+      panel.style.top   = '52px';
     }
 
-    // header
     const header = document.createElement('div');
-    header.style.cssText = `
-      display: flex; align-items: center; gap: 6px;
-      padding: 8px 10px; background: #141414;
-      border-bottom: 1px solid #222;
-      cursor: move; flex-shrink: 0;
-      touch-action: none;
-    `;
-
+    header.style.cssText = 'display:flex; align-items:center; gap:6px; padding:8px 10px; background:#141414; border-bottom:1px solid #222; cursor:move; flex-shrink:0; touch-action:none;';
     const title = document.createElement('span');
     title.textContent = '⚡ PIXLTUNER';
-    title.style.cssText = 'font-weight: 700; font-size: 12px; color: #4ade80; letter-spacing: .5px; flex: 1;';
-
+    title.style.cssText = 'font-weight:700; font-size:12px; color:#4ade80; letter-spacing:.5px; flex:1;';
     const minBtn = mkBtn('—', '#333', '#fff', '2px 8px');
-    minBtn.title = 'Minimize';
-
     header.append(title, minBtn);
 
-    // tabs
     const tabs = document.createElement('div');
     tabs.style.cssText = 'display:flex; border-bottom:1px solid #222; background:#141414; flex-shrink:0;';
-
     const tabMods = document.createElement('button');
     tabMods.textContent = 'MODS';
     const tabOpts = document.createElement('button');
@@ -228,14 +429,12 @@
     tabOpts.onclick = () => { state.tab = 'options'; saveState(); updateTabs(); };
     tabs.append(tabMods, tabOpts);
 
-    // body
     const content = document.createElement('div');
     content.id = 'pbt-content';
     content.style.cssText = 'padding:8px; display:flex; flex-direction:column; gap:8px; max-height:62vh; overflow-y:auto; min-height:120px;';
 
     panel.append(header, tabs, content);
 
-    // drag
     header.addEventListener('pointerdown', e => {
       if (e.target.closest('button')) return;
       e.preventDefault();
@@ -243,16 +442,13 @@
       const start = { x: e.clientX, y: e.clientY };
       const origin = { x: r.left, y: r.top };
       let moved = false;
-
       function onMove(ev) {
         const dx = ev.clientX - start.x;
         const dy = ev.clientY - start.y;
         if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
         const nx = Math.max(0, Math.min(window.innerWidth  - panel.offsetWidth,  origin.x + dx));
         const ny = Math.max(0, Math.min(window.innerHeight - 40,               origin.y + dy));
-        panel.style.left = nx + 'px';
-        panel.style.top  = ny + 'px';
-        panel.style.right = 'auto';
+        panel.style.left = nx + 'px'; panel.style.top = ny + 'px'; panel.style.right = 'auto';
       }
       function onUp() {
         window.removeEventListener('pointermove', onMove);
@@ -277,72 +473,10 @@
       tabOpts.style.borderBottom = !isMods ? '2px solid #4ade80' : '2px solid transparent';
       content.innerHTML = '';
       if (isMods) renderMods(content);
-      else        renderOptions(content);
+      else renderOptions(content);
     }
-    window._pbtUpdateTabs = updateTabs;
+    W._pbtUpdateTabs = updateTabs;
     updateTabs();
-  }
-
-  function createPill() {
-    const n = installed.filter(id => active[id] !== false).length;
-    pill = document.createElement('div');
-    pill.id = 'pbt-pill';
-    pill.textContent = n > 0 ? `⚡ ${n}` : '⚡';
-    pill.title = 'PixlTuner (click to open · drag to move)';
-    pill.style.cssText = `
-      position: fixed; z-index: 2147483647;
-      min-width: 40px; height: 40px; padding: 0 10px;
-      background: #141414; color: #4ade80;
-      border: 1px solid #333; border-radius: 20px;
-      display: flex; align-items: center; justify-content: center;
-      cursor: pointer; font-size: 14px; font-weight: 700;
-      font-family: ui-monospace, Menlo, Consolas, monospace;
-      box-shadow: 0 4px 12px rgba(0,0,0,.6);
-      user-select: none;
-      touch-action: none;
-    `;
-
-    if (state.pos && state.pos.x !== null) {
-      pill.style.left = state.pos.x + 'px';
-      pill.style.top  = state.pos.y + 'px';
-    } else {
-      pill.style.right = '12px';
-      pill.style.top   = '100px';
-    }
-
-    pill.addEventListener('pointerdown', e => {
-      e.preventDefault();
-      const r = pill.getBoundingClientRect();
-      const start = { x: e.clientX, y: e.clientY };
-      const origin = { x: r.left, y: r.top };
-      let moved = false;
-
-      function onMove(ev) {
-        const dx = ev.clientX - start.x;
-        const dy = ev.clientY - start.y;
-        if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
-        const nx = Math.max(0, Math.min(window.innerWidth  - pill.offsetWidth,  origin.x + dx));
-        const ny = Math.max(0, Math.min(window.innerHeight - pill.offsetHeight, origin.y + dy));
-        pill.style.left = nx + 'px';
-        pill.style.top  = ny + 'px';
-        pill.style.right = 'auto';
-      }
-      function onUp() {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        if (!moved) {
-          state.minimized = false;
-          saveState();
-          applyState();
-        } else {
-          const r = pill.getBoundingClientRect();
-          state.pos = { x: r.left, y: r.top };
-          saveState();
-        }
-      }
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    });
   }
 
   function applyState() {
@@ -350,7 +484,6 @@
       panel?.remove(); panel = null;
       pill?.remove();  pill = null;
       createPill();
-      document.body.appendChild(pill);
     } else {
       pill?.remove();  pill = null;
       panel?.remove(); panel = null;
@@ -359,16 +492,31 @@
     }
   }
 
+  // ghost-mode triple tap on roster
+  let ghostTaps = 0, ghostT = null;
+  document.addEventListener('pointerdown', e => {
+    if (!(state.ghost && state.minimized)) return;
+    const t = e.target;
+    if (t && t.closest && (t.closest('#roster') || t.closest('[id*=roster]') || t.closest('[class*=players]') || t.closest('#pcard'))) {
+      ghostTaps++;
+      clearTimeout(ghostT);
+      ghostT = setTimeout(() => ghostTaps = 0, 800);
+      if (ghostTaps >= 3) {
+        ghostTaps = 0;
+        state.minimized = false; saveState(); applyState();
+      }
+    }
+  }, true);
+
   // ============================================================
   //  MODS TAB
   // ============================================================
-
   async function renderMods(container) {
     container.innerHTML = '<div style="color:#888; font-size:11px; text-align:center; padding:12px;">Loading store…</div>';
 
     if (!mods.length) {
       try { mods = await fetchStore(); }
-      catch (e) {
+      catch {
         container.innerHTML = '<div style="color:#ef4444; font-size:11px; text-align:center; padding:12px;">Failed to load store</div>';
         return;
       }
@@ -405,13 +553,41 @@
       const card = document.createElement('div');
       card.style.cssText = 'padding:9px; background:#26292c; border-radius:6px; display:flex; flex-direction:column; gap:7px;';
 
-      // title + desc
+      // ── info block with version badge ──
       const info = document.createElement('div');
-      info.innerHTML = `<div style="font-size:12px; font-weight:700; color:#e5e5e5;">${m.name}</div>
-                        <div style="font-size:10px; color:#888; margin-top:2px;">${m.desc || ''}</div>`;
+
+      const nameRow = document.createElement('div');
+      nameRow.style.cssText = 'display:flex; align-items:center; gap:6px; flex-wrap:wrap;';
+
+      const nameEl = document.createElement('span');
+      nameEl.textContent = m.name;
+      nameEl.style.cssText = 'font-size:12px; font-weight:700; color:#e5e5e5;';
+
+      const verEl = document.createElement('span');
+      verEl.style.cssText = 'font-size:9px; color:#4ade80; background:rgba(74,222,128,.13); padding:1px 5px; border-radius:3px; font-weight:700; letter-spacing:.3px;';
+
+      const initialVer = m.version || m._version;
+      if (initialVer) {
+        verEl.textContent = 'v' + initialVer;
+      } else {
+        verEl.style.display = 'none';
+        resolveVersion(m).then(v => {
+          if (v) {
+            verEl.textContent = 'v' + v;
+            verEl.style.display = '';
+          }
+        });
+      }
+
+      nameRow.append(nameEl, verEl);
+
+      const descEl = document.createElement('div');
+      descEl.textContent = m.desc || '';
+      descEl.style.cssText = 'font-size:10px; color:#888; margin-top:2px;';
+
+      info.append(nameRow, descEl);
       card.appendChild(info);
 
-      // action row
       const actions = document.createElement('div');
       actions.style.cssText = 'display:flex; gap:6px; align-items:center;';
 
@@ -425,7 +601,6 @@
 
       mainBtn.onclick = async () => {
         if (mainBtn.disabled) return;
-
         if (!isInstalled) {
           mainBtn.disabled = true;
           mainBtn.textContent = 'LOADING…';
@@ -436,13 +611,10 @@
         } else {
           active[m.id] = !isOn;
           saveActive();
-          if (active[m.id]) {
-            await loadMod(m);
-          } else {
-            await inject(`window.__pbtModCleanup?.[${JSON.stringify(m.id)}]?.();`);
-          }
+          if (active[m.id]) await loadMod(m);
+          else await inject(`window.__pbtModCleanup?.[${JSON.stringify(m.id)}]?.();`);
         }
-        window._pbtUpdateTabs?.();
+        W._pbtUpdateTabs?.();
       };
       actions.appendChild(mainBtn);
 
@@ -453,14 +625,12 @@
           delete active[m.id];
           saveInstalled(); saveActive();
           await inject(`window.__pbtModCleanup?.[${JSON.stringify(m.id)}]?.();`);
-          window._pbtUpdateTabs?.();
+          W._pbtUpdateTabs?.();
         };
         actions.appendChild(rmBtn);
       }
-
       card.appendChild(actions);
 
-      // options (dropdown)
       if (m.options?.length) {
         const sel = document.createElement('select');
         sel.style.cssText = 'background:#141414; color:#e5e5e5; border:1px solid #333; padding:5px 6px; border-radius:4px; font-size:11px; width:100%; font-family:inherit;';
@@ -471,14 +641,10 @@
           if (o === saved) opt.selected = true;
           sel.appendChild(opt);
         });
-        sel.onchange = () => {
-          lsSet(LS_OPT + m.id, sel.value);
-          notifySetting(m.id, 'option', sel.value);
-        };
+        sel.onchange = () => { lsSet(LS_OPT + m.id, sel.value); notifySetting(m.id, 'option', sel.value); };
         card.appendChild(sel);
       }
 
-      // settings (range sliders + reset)
       if (m.settings?.length) {
         m.settings.forEach(s => {
           const storeKey = `${LS_SET}${m.id}_${s.key}`;
@@ -501,7 +667,6 @@
 
           const resetBtn = mkBtn('RESET', '#333', '#fff', '3px 7px');
           resetBtn.style.fontSize = '9px';
-          resetBtn.title = 'Reset to default';
 
           topRow.append(label, valDisplay, resetBtn);
 
@@ -537,8 +702,42 @@
   }
 
   // ============================================================
-  //  OPTIONS TAB
+  //  OPTIONS TAB + DEEP REPORT
   // ============================================================
+  function buildDeepReport() {
+    const h = W.__pbt_hooks || {};
+    const out = [];
+    const add = (title, arr) => {
+      out.push('');
+      out.push('### ' + title);
+      (arr || []).forEach(x => out.push(typeof x === 'string' ? x : JSON.stringify(x)));
+    };
+
+    add('META', [
+      'URL: ' + location.href,
+      'Time: ' + new Date().toISOString(),
+      'UA: ' + navigator.userAgent
+    ]);
+
+    add('WS_URLS (' + (h.ws?.length || 0) + ')', (h.ws || []).map(x => x.url));
+    add('WS_SEND (' + (h.wsSend?.length || 0) + ')', (h.wsSend || []).slice(-40).map(x => x.data));
+    add('WS_RECV (' + (h.wsRecv?.length || 0) + ')', (h.wsRecv || []).slice(-40).map(x => x.data));
+
+    add('LISTENERS (' + (h.listeners?.length || 0) + ')',
+      (h.listeners || []).map(l => `[${l.target}] ${l.type} => ${l.code}`));
+
+    add('RAF_COUNT', [String(W.__pbt_rafCount || 0)]);
+    add('RAF_SNIPPETS (' + (h.raf?.length || 0) + ')', h.raf || []);
+    add('CANVAS_CTX', h.canvas || []);
+
+    const globals = Object.keys(W).filter(k =>
+      /car|player|state|phys|game|scene|cam|level|track|brick|pix|ball|paddle|score|life|enemy|power|stage|world|input|keys|engine|render|canvas|audio|sound|bullet|laser|block|wall|grid|vel|pos|jump|speed|token|account/i.test(k)
+    );
+    add('GLOBALS_MATCH (' + globals.length + ')', globals.slice(0, 200));
+
+    add('LISTENER_REFS_COUNT', [String(W.__pbt_listener_refs?.length || 0)]);
+    return out.join('\n');
+  }
 
   function renderOptions(container) {
     container.innerHTML = '';
@@ -548,6 +747,32 @@
     resetBtn.onclick = () => { state.pos = null; saveState(); applyState(); };
     container.appendChild(resetBtn);
 
+    const stealthBtn = mkBtn('Stealth Pill: ' + (state.stealth ? 'ON' : 'OFF'), '#333', '#fff', '8px 10px');
+    stealthBtn.style.width = '100%';
+    stealthBtn.onclick = () => { state.stealth = !state.stealth; saveState(); applyState(); };
+    container.appendChild(stealthBtn);
+
+    const ghostBtn = mkBtn('Ghost Mode (Hide Pill): ' + (state.ghost ? 'ON' : 'OFF'), '#333', '#fff', '8px 10px');
+    ghostBtn.style.width = '100%';
+    ghostBtn.onclick = () => {
+      state.ghost = !state.ghost;
+      if (state.ghost) state.minimized = true;
+      saveState(); applyState();
+    };
+    container.appendChild(ghostBtn);
+
+    const copyDeep = mkBtn('📋 COPY DEEP REPORT', '#2563eb', '#fff', '8px 10px');
+    copyDeep.style.width = '100%';
+    copyDeep.onclick = async () => {
+      const txt = buildDeepReport();
+      let ok = false;
+      try { GM_setClipboard(txt, 'text'); ok = true; } catch {}
+      if (!ok) { try { await navigator.clipboard.writeText(txt); ok = true; } catch {} }
+      copyDeep.textContent = ok ? '✅ COPIED DEEP REPORT' : '❌ COPY FAILED';
+      setTimeout(() => { copyDeep.textContent = '📋 COPY DEEP REPORT'; }, 1800);
+    };
+    container.appendChild(copyDeep);
+
     const clearBtn = mkBtn('Clear All Mods', '#7f1d1d', '#fff', '8px 10px');
     clearBtn.style.width = '100%';
     clearBtn.onclick = async () => {
@@ -555,30 +780,25 @@
       for (const id of installed) {
         await inject(`window.__pbtModCleanup?.[${JSON.stringify(id)}]?.();`);
       }
-      installed = [];
-      active = {};
+      installed = []; active = {};
       saveInstalled(); saveActive();
-      try {
-        for (let i = LS.length - 1; i >= 0; i--) {
-          const k = LS.key(i);
-          if (k && (k.startsWith(LS_OPT) || k.startsWith(LS_SET))) LS.removeItem(k);
-        }
-      } catch {}
-      window._pbtUpdateTabs?.();
+      for (let i = LS.length - 1; i >= 0; i--) {
+        const k = LS.key(i);
+        if (k && (k.startsWith(LS_OPT) || k.startsWith(LS_SET))) LS.removeItem(k);
+      }
+      W._pbtUpdateTabs?.();
     };
     container.appendChild(clearBtn);
 
     const info = document.createElement('div');
     info.style.cssText = 'font-size:10px; color:#888; text-align:center; padding:8px; line-height:1.6;';
-    info.innerHTML = `PixlTuner v${VERSION}<br>
-      <a href="https://github.com/terybery4534231/pixeltuner.top" target="_blank" style="color:#4ade80;">GitHub repo</a>`;
+    info.innerHTML = `PixlTuner v${VERSION}<br><a href="https://github.com/terybery4534231/pixeltuner.top" target="_blank" style="color:#4ade80;">GitHub</a>`;
     container.appendChild(info);
   }
 
   // ============================================================
   //  Mod loading
   // ============================================================
-
   async function loadMod(m) {
     if (active[m.id] === false) return;
     try {
@@ -589,50 +809,49 @@
     }
   }
 
-  // Auto-load installed & active mods
-  (async () => {
-    if (!installed.length) return;
-    try {
-      const store = await fetchStore();
-      mods = store;
-      store.forEach(m => {
-        if (installed.includes(m.id) && active[m.id] !== false) {
-          loadMod(m);
-        }
-      });
-    } catch {}
-  })();
-
   // ============================================================
   //  Boot
   // ============================================================
+  function boot() {
+    injectBridge();
+    applyState();
 
-  applyState();
+    (async () => {
+      if (!installed.length) return;
+      try {
+        const store = await fetchStore();
+        mods = store;
+        store.forEach(m => {
+          if (installed.includes(m.id) && active[m.id] !== false) loadMod(m);
+        });
+      } catch {}
+    })();
 
-  window.addEventListener('resize', () => {
-    const el = panel || pill;
-    if (!el || !state.pos || state.pos.x === null) return;
-    const r = el.getBoundingClientRect();
-    let nx = state.pos.x, ny = state.pos.y;
-    if (nx + el.offsetWidth  > window.innerWidth)  nx = window.innerWidth  - el.offsetWidth;
-    if (ny + el.offsetHeight > window.innerHeight) ny = window.innerHeight - el.offsetHeight;
-    if (nx < 0) nx = 0;
-    if (ny < 0) ny = 0;
-    el.style.left = nx + 'px';
-    el.style.top  = ny + 'px';
-    state.pos = { x: nx, y: ny };
-    saveState();
-  });
+    window.addEventListener('resize', () => {
+      const el = panel || pill;
+      if (!el || !state.pos || state.pos.x === null) return;
+      let nx = state.pos.x, ny = state.pos.y;
+      if (nx + el.offsetWidth  > window.innerWidth)  nx = window.innerWidth  - el.offsetWidth;
+      if (ny + el.offsetHeight > window.innerHeight) ny = window.innerHeight - el.offsetHeight;
+      if (nx < 0) nx = 0;
+      if (ny < 0) ny = 0;
+      el.style.left = nx + 'px'; el.style.top = ny + 'px';
+      state.pos = { x: nx, y: ny }; saveState();
+    });
 
-  if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('Open PixlTuner', () => {
-      state.minimized = false; saveState(); applyState();
-    });
-    GM_registerMenuCommand('Minimize PixlTuner', () => {
-      state.minimized = true; saveState(); applyState();
-    });
-    GM_registerMenuCommand('Reset Panel Position', () => {
-      state.pos = null; saveState(); applyState();
-    });
+    if (typeof GM_registerMenuCommand === 'function') {
+      GM_registerMenuCommand('Open PixlTuner', () => {
+        state.minimized = false; state.ghost = false; saveState(); applyState();
+      });
+      GM_registerMenuCommand('Minimize PixlTuner', () => {
+        state.minimized = true; saveState(); applyState();
+      });
+      GM_registerMenuCommand('Reset Panel Position', () => {
+        state.pos = null; saveState(); applyState();
+      });
+    }
   }
+
+  if (document.body) boot();
+  else document.addEventListener('DOMContentLoaded', boot, { once: true });
 })();
