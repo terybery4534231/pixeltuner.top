@@ -1,66 +1,95 @@
 // ==UserScript==
 // @name         PixlTuner
-// @namespace    https://github.com/Terybery453423
-// @version      1.0.0
-// @description  Delta-style floating mod hub for pixlbricks.com
+// @namespace    https://github.com/terybery4534231/pixeltuner.top
+// @version      1.1.0
+// @description  Floating mod hub for pixlbricks.com with live sliders.
 // @match        https://pixlbricks.com/*
 // @match        https://www.pixlbricks.com/*
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
 // @connect      raw.githubusercontent.com
-// @connect      cdn.jsdelivr.net
 // @run-at       document-idle
 // @license      GPL-3.0
 // ==/UserScript==
 
 (function () {
   'use strict';
-  if (window.__pbtuner) return; window.__pbtuner = 1;
+  if (window.__pbtuner) return;
+  window.__pbtuner = 1;
 
   const W = unsafeWindow;
-  const VERSION = '1.0.0';
+  const LS = W.localStorage;
+  const VERSION = '1.1.0';
 
   // ── storage namespace ──
-  const PREFIX        = 'pbt_';
-  const LS_STATE      = PREFIX + 'state';
-  const LS_INSTALLED  = PREFIX + 'installed';
-  const LS_ACTIVE     = PREFIX + 'active';
-  const LS_OPT        = PREFIX + 'opt_';   // + mod id
+  const PREFIX       = 'pbt_';
+  const LS_STATE     = PREFIX + 'state';
+  const LS_INSTALLED = PREFIX + 'installed';
+  const LS_ACTIVE    = PREFIX + 'active';
+  const LS_OPT       = PREFIX + 'opt_';   // + mod id
+  const LS_SET       = PREFIX + 'set_';   // + mod id + '_' + key
 
-  // ── repo URLs (swap once you push your own repo) ──
-  const REPO     = 'https://raw.githubusercontent.com/Terybery453423/PixlTuner/main/mods/';
-  const ROOT_URL = 'https://raw.githubusercontent.com/Terybery453423/PixlTuner/main/mod_hub.txt';
-  const ALLOWED  = [REPO, ROOT_URL];
+  // ── repo URLs ──
+  const BASE       = 'https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/';
+  const MODS_DIR   = BASE + 'mods/';
+  const ROOT_URL   = BASE + 'script';
+  const STORE_URLS = [MODS_DIR + 'store', MODS_DIR + 'store.json'];
+  const ALLOWED    = [MODS_DIR, ROOT_URL];
+
+  // ── safe localStorage helpers (page storage) ──
+  const lsGet = (k, fb = null) => {
+    try { const v = LS.getItem(k); return v === null ? fb : v; } catch { return fb; }
+  };
+  const lsSet = (k, v) => { try { LS.setItem(k, String(v)); } catch {} };
+  const lsDel = (k) => { try { LS.removeItem(k); } catch {} };
 
   // ── state ──
   let state = { minimized: false, pos: null, tab: 'mods' };
-  try { Object.assign(state, JSON.parse(localStorage.getItem(LS_STATE) || '{}')); } catch(e) {}
+  try { Object.assign(state, JSON.parse(lsGet(LS_STATE, '{}'))); } catch {}
 
   let installed = [];
-  try { installed = JSON.parse(localStorage.getItem(LS_INSTALLED) || '[]'); } catch(e) {}
+  try { installed = JSON.parse(lsGet(LS_INSTALLED, '[]')); } catch {}
+
   let active = {};
-  try { active = JSON.parse(localStorage.getItem(LS_ACTIVE) || '{}'); } catch(e) {}
+  try { active = JSON.parse(lsGet(LS_ACTIVE, '{}')); } catch {}
+
   let mods = [];
+  let updateAvailable = false;
+  let latestScriptCode = '';
 
-  const saveState     = () => localStorage.setItem(LS_STATE, JSON.stringify(state));
-  const saveInstalled = () => localStorage.setItem(LS_INSTALLED, JSON.stringify(installed));
-  const saveActive    = () => localStorage.setItem(LS_ACTIVE, JSON.stringify(active));
+  const saveState     = () => lsSet(LS_STATE, JSON.stringify(state));
+  const saveInstalled = () => lsSet(LS_INSTALLED, JSON.stringify(installed));
+  const saveActive    = () => lsSet(LS_ACTIVE, JSON.stringify(active));
 
-  // ── fetch via GM ──
+  // ── GM fetch ──
   const xhr = W.GM_xmlhttpRequest || GM_xmlhttpRequest;
   function fetchText(url) {
     return new Promise((res, rej) => {
-      if (!ALLOWED.some(p => url.startsWith(p))) return rej('blocked');
+      if (!ALLOWED.some(p => url.startsWith(p))) return rej('URL blocked');
       xhr({
-        method: 'GET', url: url + '?t=' + Date.now(), timeout: 10000,
+        method: 'GET',
+        url: url + '?t=' + Date.now(),
+        timeout: 12000,
         onload: r => (r.status >= 200 && r.status < 300) ? res(r.responseText) : rej('HTTP ' + r.status),
-        onerror: () => rej('net')
+        onerror: () => rej('Net error')
       });
     });
   }
 
-  // ── inject into page context ──
+  async function fetchStore() {
+    let lastErr = 'unknown';
+    for (const u of STORE_URLS) {
+      try {
+        const txt = await fetchText(u);
+        const parsed = JSON.parse(txt);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr;
+  }
+
+  // ── inject code into page context ──
   function inject(code) {
     return new Promise(resolve => {
       const evt = 'pbt_inject_' + Math.random().toString(36).slice(2);
@@ -72,7 +101,7 @@
     });
   }
 
-  // ── expose mod API to page context ──
+  // ── page-context bridge for mods ──
   inject(`
     window.__pbtDownloadFile = function(url, name, onSuccess, onError) {
       const id = Math.random().toString(36).slice(2);
@@ -80,6 +109,11 @@
       window.dispatchEvent(new CustomEvent('pbt_hub_download', { detail: { url, name, id } }));
     };
     window.__pbtModCleanup = window.__pbtModCleanup || {};
+    window.__pbtNotifySetting = function(mod, key, value) {
+      window.dispatchEvent(new CustomEvent('pbt:settingchange', {
+        detail: { mod, key, value }
+      }));
+    };
   `);
 
   window.addEventListener('pbt_hub_download', e => {
@@ -99,21 +133,43 @@
     });
   });
 
+  function notifySetting(modId, key, value) {
+    inject(`if (window.__pbtNotifySetting) window.__pbtNotifySetting(${JSON.stringify(modId)}, ${JSON.stringify(key)}, ${JSON.stringify(String(value))});`);
+  }
+
+  // ── update check ──
+  (async () => {
+    try {
+      const code = await fetchText(ROOT_URL);
+      latestScriptCode = code;
+      const m = code.match(/@version\s+([0-9.]+)/);
+      if (m && m[1] && m[1] !== VERSION) {
+        updateAvailable = true;
+        window._pbtUpdateTabs?.();
+      }
+    } catch {}
+  })();
+
   // ============================================================
-  //  UI — Delta-style floating panel
+  //  UI
   // ============================================================
 
   document.getElementById('pbt-panel')?.remove();
   document.getElementById('pbt-pill')?.remove();
   let panel = null, pill = null;
 
-  // shared helpers
   const mkBtn = (txt, bg, col, pad) => {
     const b = document.createElement('button');
     b.textContent = txt;
     b.style.cssText = `background:${bg}; color:${col}; border:none; border-radius:4px; padding:${pad || '4px 8px'}; cursor:pointer; font-family:inherit; font-size:11px; font-weight:700;`;
     return b;
   };
+
+  function fmtVal(v) {
+    const n = Number(v);
+    if (Number.isNaN(n)) return String(v);
+    return (Math.abs(n - Math.round(n)) < 0.001) ? String(n) : n.toFixed(1);
+  }
 
   function createPanel() {
     panel = document.createElement('div');
@@ -123,14 +179,13 @@
       background: #1d1f21; color: #e5e5e5;
       font-family: ui-monospace, Menlo, Consolas, monospace;
       border: 1px solid #333; border-radius: 8px;
-      width: min(320px, calc(100vw - 20px));
+      width: min(340px, calc(100vw - 16px));
       box-shadow: 0 8px 24px rgba(0,0,0,.7);
       overflow: hidden;
       display: flex; flex-direction: column;
       user-select: none;
     `;
 
-    // position
     if (state.pos && state.pos.x !== null) {
       panel.style.left = state.pos.x + 'px';
       panel.style.top  = state.pos.y + 'px';
@@ -139,7 +194,7 @@
       panel.style.top   = '100px';
     }
 
-    // ── header ──
+    // header
     const header = document.createElement('div');
     header.style.cssText = `
       display: flex; align-items: center; gap: 6px;
@@ -158,12 +213,9 @@
 
     header.append(title, minBtn);
 
-    // ── body ──
-    const body = document.createElement('div');
-    body.style.cssText = 'overflow-y: auto; max-height: 60vh;';
-
+    // tabs
     const tabs = document.createElement('div');
-    tabs.style.cssText = 'display:flex; border-bottom:1px solid #222; background:#141414;';
+    tabs.style.cssText = 'display:flex; border-bottom:1px solid #222; background:#141414; flex-shrink:0;';
 
     const tabMods = document.createElement('button');
     tabMods.textContent = 'MODS';
@@ -176,14 +228,14 @@
     tabOpts.onclick = () => { state.tab = 'options'; saveState(); updateTabs(); };
     tabs.append(tabMods, tabOpts);
 
+    // body
     const content = document.createElement('div');
     content.id = 'pbt-content';
-    content.style.cssText = 'padding:8px; display:flex; flex-direction:column; gap:6px; min-height:120px;';
+    content.style.cssText = 'padding:8px; display:flex; flex-direction:column; gap:8px; max-height:62vh; overflow-y:auto; min-height:120px;';
 
-    body.append(tabs, content);
-    panel.append(header, body);
+    panel.append(header, tabs, content);
 
-    // ── drag ──
+    // drag
     header.addEventListener('pointerdown', e => {
       if (e.target.closest('button')) return;
       e.preventDefault();
@@ -197,7 +249,7 @@
         const dy = ev.clientY - start.y;
         if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
         const nx = Math.max(0, Math.min(window.innerWidth  - panel.offsetWidth,  origin.x + dx));
-        const ny = Math.max(0, Math.min(window.innerHeight - 40,                origin.y + dy));
+        const ny = Math.max(0, Math.min(window.innerHeight - 40,               origin.y + dy));
         panel.style.left = nx + 'px';
         panel.style.top  = ny + 'px';
         panel.style.right = 'auto';
@@ -215,10 +267,8 @@
       window.addEventListener('pointerup', onUp);
     });
 
-    // ── minimize ──
     minBtn.onclick = () => { state.minimized = true; saveState(); applyState(); };
 
-    // ── tab render ──
     function updateTabs() {
       const isMods = state.tab === 'mods';
       tabMods.style.color = isMods ? '#4ade80' : '#888';
@@ -230,7 +280,6 @@
       else        renderOptions(content);
     }
     window._pbtUpdateTabs = updateTabs;
-
     updateTabs();
   }
 
@@ -311,75 +360,176 @@
   }
 
   // ============================================================
-  //  MODS tab
+  //  MODS TAB
   // ============================================================
 
   async function renderMods(container) {
     container.innerHTML = '<div style="color:#888; font-size:11px; text-align:center; padding:12px;">Loading store…</div>';
 
     if (!mods.length) {
-      try { mods = JSON.parse(await fetchText(REPO + 'store.json')); }
-      catch(e) {
-        container.innerHTML = '<div style="color:#ef4444; font-size:11px; text-align:center; padding:12px;">Failed to load store.json</div>';
+      try { mods = await fetchStore(); }
+      catch (e) {
+        container.innerHTML = '<div style="color:#ef4444; font-size:11px; text-align:center; padding:12px;">Failed to load store</div>';
         return;
       }
     }
 
     container.innerHTML = '';
+
+    if (updateAvailable) {
+      const banner = document.createElement('div');
+      banner.style.cssText = 'background:#ef4444; color:#fff; padding:8px; border-radius:6px; font-size:11px; text-align:center; cursor:pointer;';
+      banner.innerHTML = `⚠️ <b>UPDATE AVAILABLE</b><br>Click to copy new script`;
+      banner.onclick = async () => {
+        try {
+          if (!latestScriptCode) latestScriptCode = await fetchText(ROOT_URL);
+          await navigator.clipboard.writeText(latestScriptCode);
+          banner.style.background = '#4ade80'; banner.style.color = '#000';
+          banner.textContent = '✅ Copied! Paste into Tampermonkey.';
+        } catch {
+          window.open('https://github.com/terybery4534231/pixeltuner.top/blob/main/script', '_blank');
+        }
+      };
+      container.appendChild(banner);
+    }
+
     if (!mods.length) {
-      container.innerHTML = '<div style="color:#888; font-size:11px; text-align:center; padding:12px;">No mods available</div>';
+      container.innerHTML += '<div style="color:#888; font-size:11px; text-align:center; padding:12px;">Store is empty</div>';
       return;
     }
 
     mods.forEach(m => {
       const isInstalled = installed.includes(m.id);
+      const isOn = active[m.id] !== false;
+
       const card = document.createElement('div');
-      card.style.cssText = 'padding:8px; background:#26292c; border-radius:6px; display:flex; flex-direction:column; gap:6px;';
+      card.style.cssText = 'padding:9px; background:#26292c; border-radius:6px; display:flex; flex-direction:column; gap:7px;';
 
-      const head = document.createElement('div');
-      head.style.cssText = 'display:flex; justify-content:space-between; align-items:flex-start; gap:8px;';
-
+      // title + desc
       const info = document.createElement('div');
-      info.style.cssText = 'flex:1; min-width:0;';
       info.innerHTML = `<div style="font-size:12px; font-weight:700; color:#e5e5e5;">${m.name}</div>
                         <div style="font-size:10px; color:#888; margin-top:2px;">${m.desc || ''}</div>`;
+      card.appendChild(info);
 
-      const btn = mkBtn(isInstalled ? 'REMOVE' : 'INSTALL',
-                        isInstalled ? '#7f1d1d' : '#4ade80',
-                        isInstalled ? '#fff' : '#000', '4px 8px');
-      btn.onclick = async () => {
-        if (btn.disabled) return;
-        if (isInstalled) {
-          installed = installed.filter(x => x !== m.id);
-          delete active[m.id];
-          localStorage.removeItem(LS_OPT + m.id);
-          saveInstalled(); saveActive();
-          await inject(`window.__pbtModCleanup?.['${m.id}']?.();`);
-        } else {
-          btn.disabled = true; btn.textContent = '…';
+      // action row
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex; gap:6px; align-items:center;';
+
+      const mainBtn = mkBtn(
+        isInstalled ? (isOn ? 'ON' : 'OFF') : 'INSTALL',
+        isInstalled ? (isOn ? '#1f7d4a' : '#5a2a2a') : '#4ade80',
+        isInstalled ? '#fff' : '#000',
+        '5px 10px'
+      );
+      mainBtn.style.flex = '1';
+
+      mainBtn.onclick = async () => {
+        if (mainBtn.disabled) return;
+
+        if (!isInstalled) {
+          mainBtn.disabled = true;
+          mainBtn.textContent = 'LOADING…';
           installed.push(m.id);
           active[m.id] = true;
           saveInstalled(); saveActive();
           await loadMod(m);
+        } else {
+          active[m.id] = !isOn;
+          saveActive();
+          if (active[m.id]) {
+            await loadMod(m);
+          } else {
+            await inject(`window.__pbtModCleanup?.[${JSON.stringify(m.id)}]?.();`);
+          }
         }
         window._pbtUpdateTabs?.();
       };
+      actions.appendChild(mainBtn);
 
-      head.append(info, btn);
-      card.appendChild(head);
+      if (isInstalled) {
+        const rmBtn = mkBtn('REMOVE', '#7f1d1d', '#fff', '5px 10px');
+        rmBtn.onclick = async () => {
+          installed = installed.filter(x => x !== m.id);
+          delete active[m.id];
+          saveInstalled(); saveActive();
+          await inject(`window.__pbtModCleanup?.[${JSON.stringify(m.id)}]?.();`);
+          window._pbtUpdateTabs?.();
+        };
+        actions.appendChild(rmBtn);
+      }
 
+      card.appendChild(actions);
+
+      // options (dropdown)
       if (m.options?.length) {
         const sel = document.createElement('select');
-        sel.style.cssText = 'background:#141414; color:#e5e5e5; border:1px solid #333; padding:4px 6px; border-radius:4px; font-size:11px; width:100%; font-family:inherit;';
-        const saved = localStorage.getItem(LS_OPT + m.id) || m.options[0];
+        sel.style.cssText = 'background:#141414; color:#e5e5e5; border:1px solid #333; padding:5px 6px; border-radius:4px; font-size:11px; width:100%; font-family:inherit;';
+        const saved = lsGet(LS_OPT + m.id, m.options[0]);
         m.options.forEach(o => {
           const opt = document.createElement('option');
           opt.value = o; opt.textContent = o;
           if (o === saved) opt.selected = true;
           sel.appendChild(opt);
         });
-        sel.onchange = () => localStorage.setItem(LS_OPT + m.id, sel.value);
+        sel.onchange = () => {
+          lsSet(LS_OPT + m.id, sel.value);
+          notifySetting(m.id, 'option', sel.value);
+        };
         card.appendChild(sel);
+      }
+
+      // settings (range sliders + reset)
+      if (m.settings?.length) {
+        m.settings.forEach(s => {
+          const storeKey = `${LS_SET}${m.id}_${s.key}`;
+          const defVal = s.default ?? s.min ?? 0;
+          const savedVal = lsGet(storeKey, defVal);
+
+          const wrap = document.createElement('div');
+          wrap.style.cssText = 'display:flex; flex-direction:column; gap:4px; background:#1a1c1e; padding:6px 8px; border-radius:5px;';
+
+          const topRow = document.createElement('div');
+          topRow.style.cssText = 'display:flex; align-items:center; gap:6px;';
+
+          const label = document.createElement('span');
+          label.textContent = s.label || s.key;
+          label.style.cssText = 'font-size:11px; color:#bbb; flex:1; font-weight:600;';
+
+          const valDisplay = document.createElement('span');
+          valDisplay.textContent = fmtVal(savedVal) + (s.unit || 'x');
+          valDisplay.style.cssText = 'font-size:11px; color:#4ade80; font-weight:700; min-width:34px; text-align:right;';
+
+          const resetBtn = mkBtn('RESET', '#333', '#fff', '3px 7px');
+          resetBtn.style.fontSize = '9px';
+          resetBtn.title = 'Reset to default';
+
+          topRow.append(label, valDisplay, resetBtn);
+
+          const input = document.createElement('input');
+          input.type = 'range';
+          input.min = s.min ?? 0;
+          input.max = s.max ?? 100;
+          input.step = s.step ?? 1;
+          input.value = savedVal;
+          input.style.cssText = 'width:100%; accent-color:#4ade80; margin:0; cursor:pointer;';
+
+          input.oninput = () => {
+            const v = input.value;
+            lsSet(storeKey, v);
+            valDisplay.textContent = fmtVal(v) + (s.unit || 'x');
+            notifySetting(m.id, s.key, v);
+          };
+
+          resetBtn.onclick = () => {
+            input.value = defVal;
+            lsSet(storeKey, defVal);
+            valDisplay.textContent = fmtVal(defVal) + (s.unit || 'x');
+            notifySetting(m.id, s.key, defVal);
+          };
+
+          wrap.append(topRow, input);
+          card.appendChild(wrap);
+        });
       }
 
       container.appendChild(card);
@@ -387,7 +537,7 @@
   }
 
   // ============================================================
-  //  OPTIONS tab
+  //  OPTIONS TAB
   // ============================================================
 
   function renderOptions(container) {
@@ -401,15 +551,19 @@
     const clearBtn = mkBtn('Clear All Mods', '#7f1d1d', '#fff', '8px 10px');
     clearBtn.style.width = '100%';
     clearBtn.onclick = async () => {
-      if (!confirm('Uninstall all mods?')) return;
+      if (!confirm('Uninstall all mods and clear settings?')) return;
       for (const id of installed) {
-        await inject(`window.__pbtModCleanup?.['${id}']?.();`);
+        await inject(`window.__pbtModCleanup?.[${JSON.stringify(id)}]?.();`);
       }
-      installed = []; active = {};
+      installed = [];
+      active = {};
       saveInstalled(); saveActive();
-      Object.keys(localStorage)
-        .filter(k => k.startsWith(LS_OPT))
-        .forEach(k => localStorage.removeItem(k));
+      try {
+        for (let i = LS.length - 1; i >= 0; i--) {
+          const k = LS.key(i);
+          if (k && (k.startsWith(LS_OPT) || k.startsWith(LS_SET))) LS.removeItem(k);
+        }
+      } catch {}
       window._pbtUpdateTabs?.();
     };
     container.appendChild(clearBtn);
@@ -417,8 +571,7 @@
     const info = document.createElement('div');
     info.style.cssText = 'font-size:10px; color:#888; text-align:center; padding:8px; line-height:1.6;';
     info.innerHTML = `PixlTuner v${VERSION}<br>
-      <a href="https://github.com/Terybery453423/PixlTuner" target="_blank"
-         style="color:#4ade80;">GitHub repo</a>`;
+      <a href="https://github.com/terybery4534231/pixeltuner.top" target="_blank" style="color:#4ade80;">GitHub repo</a>`;
     container.appendChild(info);
   }
 
@@ -431,20 +584,23 @@
     try {
       const code = await fetchText(m.url);
       await inject(code);
-    } catch(e) {
-      console.error('[PixlTuner] mod load failed:', m.name, e);
+    } catch (e) {
+      console.error('[PixlTuner] Failed to load mod:', m.id, e);
     }
   }
 
-  // Auto-load installed mods when a page loads
+  // Auto-load installed & active mods
   (async () => {
     if (!installed.length) return;
     try {
-      const store = JSON.parse(await fetchText(REPO + 'store.json'));
+      const store = await fetchStore();
+      mods = store;
       store.forEach(m => {
-        if (installed.includes(m.id) && active[m.id] !== false) loadMod(m);
+        if (installed.includes(m.id) && active[m.id] !== false) {
+          loadMod(m);
+        }
       });
-    } catch(e) {}
+    } catch {}
   })();
 
   // ============================================================
@@ -453,7 +609,6 @@
 
   applyState();
 
-  // Keep panel inside viewport on resize / orientation change
   window.addEventListener('resize', () => {
     const el = panel || pill;
     if (!el || !state.pos || state.pos.x === null) return;
@@ -469,7 +624,6 @@
     saveState();
   });
 
-  // Tampermonkey menu recovery
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('Open PixlTuner', () => {
       state.minimized = false; saveState(); applyState();
