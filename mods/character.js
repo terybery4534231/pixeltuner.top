@@ -1,5 +1,5 @@
 // == Character (PixlTuner Mod) ==
-// @version 1.0.1
+// @version 2.0.0
 // Changes how YOUR character looks on YOUR screen only. Nothing is sent to the server.
 (function () {
   if (window.__pbt_character) return;
