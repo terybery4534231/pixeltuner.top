@@ -39,5 +39,12 @@
   "version": "2.0.0",
   "desc": "Mobile-ready flight toggle with on-screen up/down buttons. Desktop F key also works.",
   "url": "https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/mods/fly.js"
+  },
+  {
+  "id": "fling_ring",
+  "name": "Fling Ring",
+  "version": "1.0.0",
+  "desc": "Physics parts near you orbit at high speed. Tap 💫 or press G to toggle.",
+  "url": "https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/mods/fling_ring.js"
 }
 ]
