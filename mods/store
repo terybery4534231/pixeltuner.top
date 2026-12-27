@@ -46,5 +46,7 @@
   "version": "1.0.0",
   "desc": "Physics parts near you orbit at high speed. Tap 💫 or press G to toggle.",
   "url": "https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/mods/fling_ring.js"
-}
+},
+{ "id": "character", "name": "Character", "desc": "Change your look (only you see it).",
+  "url": "https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/mods/character.js" }
 ]
