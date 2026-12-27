@@ -32,5 +32,11 @@
         "default": 1
       }
     ]
-  }
+  },
+  {
+  "id": "fly",
+  "name": "Fly",
+  "desc": "Toggle flight (F). Space = up, C = down, or type :fly in chat.",
+  "url": "https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/mods/fly.js"
+}
 ]
