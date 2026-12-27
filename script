@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PixlTuner
 // @namespace    https://github.com/terybery4534231/pixeltuner.top
-// @version      1.2.3
-// @description  Floating mod hub for pixlbricks.com (lexical probe + scene capture + sliders)
+// @version      1.2.4
+// @description  Floating mod hub for pixlbricks.com (lexical probe + scene capture + sliders + version display)
 // @match        https://pixlbricks.com/*
 // @match        https://www.pixlbricks.com/*
 // @grant        unsafeWindow
@@ -21,7 +21,7 @@
 
   const W  = unsafeWindow;
   const LS = W.localStorage;
-  const VERSION = '1.2.3';
+  const VERSION = '1.2.4';
 
   const PREFIX       = 'pbt_';
   const LS_STATE     = PREFIX + 'state';
@@ -48,6 +48,7 @@
   try { active = JSON.parse(lsGet(LS_ACTIVE, '{}')); } catch {}
   let mods = [];
   let updateAvailable = false;
+  let latestVersion = VERSION;
   let latestScriptCode = '';
 
   const saveState     = () => lsSet(LS_STATE, JSON.stringify(state));
@@ -321,12 +322,14 @@
     inject(`if (window.__pbtNotifySetting) window.__pbtNotifySetting(${JSON.stringify(modId)}, ${JSON.stringify(key)}, ${JSON.stringify(String(value))});`);
   }
 
+  // Hub update check (stores latestVersion so banner can display it)
   (async () => {
     try {
       const code = await fetchText(ROOT_URL);
       latestScriptCode = code;
       const m = code.match(/@version\s+([0-9.]+)/);
       if (m && m[1] && m[1] !== VERSION) {
+        latestVersion = m[1];
         updateAvailable = true;
         W._pbtUpdateTabs?.();
       }
@@ -334,7 +337,7 @@
   })();
 
   // ============================================================
-  //  Version extraction
+  //  Version extraction (for mods)
   // ============================================================
   function extractVersion(code) {
     let m = code.match(/@version\s+([0-9][0-9.a-z-]*)/i);
@@ -399,7 +402,7 @@
       `;
     } else {
       el.textContent = n > 0 ? `⚡ ${n}` : '⚡';
-      el.title = 'PixlTuner';
+      el.title = 'PixlTuner v' + VERSION;
       el.style.cssText = `
         position: fixed; z-index: 2147483647;
         min-width: 40px; height: 40px; padding: 0 10px;
@@ -488,11 +491,23 @@
 
     const header = document.createElement('div');
     header.style.cssText = 'display:flex; align-items:center; gap:6px; padding:8px 10px; background:#141414; border-bottom:1px solid #222; cursor:move; flex-shrink:0; touch-action:none;';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.style.cssText = 'display:flex; align-items:center; gap:6px; flex:1; min-width:0;';
+
     const title = document.createElement('span');
     title.textContent = '⚡ PIXLTUNER';
-    title.style.cssText = 'font-weight:700; font-size:12px; color:#4ade80; letter-spacing:.5px; flex:1;';
+    title.style.cssText = 'font-weight:700; font-size:12px; color:#4ade80; letter-spacing:.5px;';
+
+    const curVer = document.createElement('span');
+    curVer.textContent = 'v' + VERSION;
+    curVer.title = 'Current PixlTuner version';
+    curVer.style.cssText = 'font-size:9px; color:#4ade80; background:rgba(74,222,128,.13); padding:1px 5px; border-radius:3px; font-weight:700; letter-spacing:.3px;';
+
+    titleWrap.append(title, curVer);
+
     const minBtn = mkBtn('—', '#333', '#fff', '2px 8px');
-    header.append(title, minBtn);
+    header.append(titleWrap, minBtn);
 
     const tabs = document.createElement('div');
     tabs.style.cssText = 'display:flex; border-bottom:1px solid #222; background:#141414; flex-shrink:0;';
@@ -603,14 +618,14 @@
 
     if (updateAvailable) {
       const banner = document.createElement('div');
-      banner.style.cssText = 'background:#ef4444; color:#fff; padding:8px; border-radius:6px; font-size:11px; text-align:center; cursor:pointer;';
-      banner.innerHTML = `⚠️ <b>UPDATE AVAILABLE</b><br>Click to copy new script`;
+      banner.style.cssText = 'background:#ef4444; color:#fff; padding:8px; border-radius:6px; font-size:11px; text-align:center; cursor:pointer; line-height:1.5;';
+      banner.innerHTML = `⚠️ <b>UPDATE AVAILABLE — v${latestVersion}</b><br><span style="opacity:.9; font-size:10px;">You have v${VERSION} · Click to copy new script</span>`;
       banner.onclick = async () => {
         try {
           if (!latestScriptCode) latestScriptCode = await fetchText(ROOT_URL);
           await navigator.clipboard.writeText(latestScriptCode);
           banner.style.background = '#4ade80'; banner.style.color = '#000';
-          banner.textContent = '✅ Copied! Paste into Tampermonkey.';
+          banner.textContent = '✅ Copied v' + latestVersion + '! Paste into Tampermonkey.';
         } catch {
           window.open('https://github.com/terybery4534231/pixeltuner.top/blob/main/script', '_blank');
         }
@@ -819,7 +834,6 @@
     add('WS_SEND (' + (h.wsSend?.length || 0) + ')', (h.wsSend || []).slice(-20).map(x => x.data));
     add('WS_RECV (' + (h.wsRecv?.length || 0) + ')', (h.wsRecv || []).slice(-20).map(x => x.data));
 
-    // lexical player
     try {
       const p = W.__pbt_getPlayer ? W.__pbt_getPlayer() : null;
       if (p) {
@@ -840,7 +854,6 @@
       }
     } catch (e) { add('LEXICAL_PLAYER', ['err: ' + e.message]); }
 
-    // Physics / Engine
     for (const name of ['Physics', 'Engine']) {
       try {
         const obj = W[name];
@@ -863,7 +876,6 @@
       add('RUN_TEST_PHYSICS_SRC', [W.runTestPhysics ? String(W.runTestPhysics).slice(0, 1200) : '(none)']);
     } catch {}
 
-    // Scene scan
     try {
       const scene = W.__pbt_scene;
       if (scene) {
@@ -899,7 +911,6 @@
       } else add('SCENE_INTERESTING', ['(no scene captured)']);
     } catch (e) { add('SCENE_INTERESTING', ['err: ' + e.message]); }
 
-    // Candidates sample (filter for dead/hp)
     try {
       const cands = W.__pbt_candidates || [];
       const interesting = cands.filter(o => {
@@ -912,7 +923,6 @@
       }));
     } catch {}
 
-    // Speed debug
     try { if (W.__pbt_speed_debug) add('SPEED_DEBUG', [JSON.stringify(W.__pbt_speed_debug)]); } catch {}
 
     return out.join('\n');
