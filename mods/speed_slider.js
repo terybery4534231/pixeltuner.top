@@ -1,4 +1,4 @@
-// == Speed Slider (PixlTuner Mod) ==
+// == Speed Slider (PixlTuner Mod v2) ==
 (function () {
   if (window.__pbt_speed_mod) return;
   window.__pbt_speed_mod = true;
@@ -10,25 +10,68 @@
   let mult = parseFloat(localStorage.getItem(KEY) || DEFAULT) || DEFAULT;
   let player = null;
   let origSpeed = null;
-  let rafHooked = false;
-  let lastPos = null;
+  let timeScaleOn = false;
+
+  // original timing refs
+  const origNow = performance.now.bind(performance);
+  const origRaf = window.requestAnimationFrame.bind(window);
+
+  let vNow = origNow();
+  let lastReal = origNow();
+
+  function vTime() {
+    const r = origNow();
+    const dt = r - lastReal;
+    lastReal = r;
+    vNow += dt * mult;
+    return vNow;
+  }
+
+  function installTimeScale() {
+    if (timeScaleOn) return;
+    timeScaleOn = true;
+
+    try {
+      Object.defineProperty(Performance.prototype, 'now', {
+        configurable: true,
+        writable: true,
+        value: function () { return vTime(); }
+      });
+    } catch {}
+
+    window.requestAnimationFrame = function (cb) {
+      return origRaf(function () {
+        return cb(vTime());
+      });
+    };
+  }
+
+  function uninstallTimeScale() {
+    if (!timeScaleOn) return;
+    timeScaleOn = false;
+    try {
+      Object.defineProperty(Performance.prototype, 'now', {
+        configurable: true,
+        writable: true,
+        value: origNow
+      });
+    } catch {}
+    window.requestAnimationFrame = origRaf;
+  }
 
   function findPlayer() {
     const names = ['player', 'character', 'avatar', 'localPlayer', 'me', 'entity', 'hero', 'pawn', 'brick'];
     for (const n of names) {
       const o = window[n];
-      if (o && typeof o === 'object' && (o.speed !== undefined || o.velocity || o.vel || o.position || o.pos || o.x !== undefined)) {
-        return o;
-      }
+      if (o && typeof o === 'object' && (o.speed !== undefined || o.velocity || o.position || o.pos)) return o;
     }
     for (const k of Object.keys(window)) {
       try {
         const o = window[k];
         if (!o || typeof o !== 'object') continue;
-        if (o.speed !== undefined && typeof o.speed === 'number') return o;
+        if (typeof o.speed === 'number') return o;
         if (o.velocity && typeof o.velocity === 'object') return o;
-        if (o.vx !== undefined && o.vy !== undefined) return o;
-        if (o.position && o.position.x !== undefined && o.y !== undefined) return o;
+        if (o.position && typeof o.position.x === 'number') return o;
       } catch {}
     }
     return null;
@@ -47,48 +90,20 @@
     return false;
   }
 
-  function apply(m) {
-    mult = parseFloat(m) || DEFAULT;
+  function apply(v) {
+    mult = parseFloat(v) || DEFAULT;
     if (!player) player = findPlayer();
-    if (!player) return;
 
-    if (applyDirect(mult)) return;
-
-    // Fallback: safe position-delta speed scaling (does not compound velocity)
-    if (!rafHooked) {
-      rafHooked = true;
-      const origRaf = window.requestAnimationFrame;
-      window.requestAnimationFrame = function (cb) {
-        return origRaf.call(window, function (t) {
-          const before = readPos(player);
-          cb(t);
-          if (before && mult !== 1) {
-            const after = readPos(player);
-            if (after) {
-              const dx = (after.x - before.x) * (mult - 1);
-              const dy = (after.y - before.y) * (mult - 1);
-              const dz = (after.z - before.z) * (mult - 1);
-              writeDelta(player, dx, dy, dz);
-            }
-          }
-        });
-      };
+    if (player && applyDirect(mult)) {
+      uninstallTimeScale();
+      return;
     }
-  }
 
-  function readPos(p) {
-    if (!p) return null;
-    const o = p.position || p.pos || p;
-    if (typeof o.x === 'number' && typeof o.y === 'number') {
-      return { x: o.x, y: o.y, z: typeof o.z === 'number' ? o.z : 0 };
+    if (mult === 1) {
+      uninstallTimeScale();
+    } else {
+      installTimeScale();
     }
-    return null;
-  }
-
-  function writeDelta(p, dx, dy, dz) {
-    const o = p.position || p.pos || p;
-    if (typeof o.x === 'number') o.x += dx;
-    if (typeof o.z === 'number') o.z += dz;
   }
 
   window.addEventListener('pbt:settingchange', e => {
@@ -97,17 +112,11 @@
     }
   });
 
-  const wait = setInterval(() => {
-    player = findPlayer();
-    if (player) {
-      clearInterval(wait);
-      apply(mult);
-    }
-  }, 400);
+  apply(mult);
 
   window.__pbtModCleanup = window.__pbtModCleanup || {};
   window.__pbtModCleanup[MOD_ID] = function () {
-    clearInterval(wait);
+    uninstallTimeScale();
     if (player && origSpeed !== null) {
       const props = ['speed', 'moveSpeed', 'walkSpeed', 'runSpeed', 'maxSpeed', 'velMax'];
       for (const p of props) {
