@@ -36,7 +36,8 @@
   {
   "id": "fly",
   "name": "Fly",
-  "desc": "Toggle flight (F). Space = up, C = down, or type :fly in chat.",
+  "version": "2.0.0",
+  "desc": "Mobile-ready flight toggle with on-screen up/down buttons. Desktop F key also works.",
   "url": "https://raw.githubusercontent.com/terybery4534231/pixeltuner.top/main/mods/fly.js"
 }
 ]
