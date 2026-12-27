@@ -1,5 +1,5 @@
-// == Speed Slider (PixlTuner Mod v6) ==
-// @version 6.0.0
+// == Speed Slider (PixlTuner Mod v7) ==
+// @version 7.0.0
 (function () {
   if (window.__pbt_speed_mod) return;
   window.__pbt_speed_mod = true;
@@ -9,106 +9,70 @@
   const DEFAULT = 1;
 
   let mult = parseFloat(localStorage.getItem(KEY) || DEFAULT) || DEFAULT;
-  let hooked = false;
-  let capturedPlayer = null;
 
-  function hookMoveInput() {
-    const E = window.Engine;
-    if (!E || typeof E.moveInput !== 'function') return;
-    if (E.moveInput.__pbt_hooked) { hooked = true; return; }
+  function hookPlayerPrototype(Engine) {
+    if (!Engine || !Engine.Player || !Engine.Player.prototype) return false;
+    const proto = Engine.Player.prototype;
+    if (proto.__pbt_speed_hooked) return true;
+    if (typeof proto.update !== 'function' || typeof proto.spawn !== 'function') return false;
 
-    const orig = E.moveInput;
-    const wrapped = function (dt, state) {
-      if (!state || typeof state !== 'object' || mult === 1) {
-        return orig.call(this, dt, state);
+    proto.__pbt_speed_hooked = true;
+    proto.__pbt_speed_orig_update = proto.update;
+    proto.__pbt_speed_orig_spawn = proto.spawn;
+
+    proto.update = function (dt, move, jump) {
+      if (!window.__pbt_speed_player) window.__pbt_speed_player = this;
+
+      // Capture baseline from spawn (or first update)
+      if (this.__pbt_speed_base === null || this.__pbt_speed_base === undefined) {
+        this.__pbt_speed_base = this.speed;
       }
-      let sx, sy;
-      try {
-        sx = state.x; sy = state.y;
-        if (typeof sx === 'number') state.x = sx * mult;
-        if (typeof sy === 'number') state.y = sy * mult;
-      } catch (e) {}
-      try {
-        return orig.call(this, dt, state);
-      } finally {
-        try {
-          if (typeof sx === 'number') state.x = sx;
-          if (typeof sy === 'number') state.y = sy;
-        } catch (e) {}
-      }
+      this.speed = this.__pbt_speed_base * mult;
+
+      return proto.__pbt_speed_orig_update.call(this, dt, move, jump);
     };
-    wrapped.__pbt_hooked = true;
-    E.moveInput = wrapped;
-    hooked = true;
 
-    // Debug: log first call args so deep report can see structure
-    if (!window.__pbt_speed_debug_args) {
-      window.__pbt_speed_debug_args = true;
-      const probeOrig = orig;
-      setTimeout(() => {
-        try {
-          window.__pbt_speed_last_state = state;
-        } catch (e) {}
-      }, 100);
-    }
+    proto.spawn = function () {
+      // spawn() resets this.speed from map settings → force re-capture on next update
+      this.__pbt_speed_base = null;
+      return proto.__pbt_speed_orig_spawn.call(this);
+    };
+
+    return true;
   }
 
-  // Capture player instance if Engine.Player is a constructor
-  function hookPlayerCtor() {
-    const E = window.Engine;
-    if (!E || typeof E.Player !== 'function' || E.Player.__pbt_wrapped) return;
-    const Orig = E.Player;
-    try {
-      const Wrapped = function (...args) {
-        const inst = new Orig(...args);
-        capturedPlayer = inst;
-        window.__pbt_player = inst;
-        return inst;
-      };
-      Wrapped.prototype = Orig.prototype;
-      E.Player = Wrapped;
-      E.Player.__pbt_wrapped = true;
-    } catch (e) {}
+  function tryHook() {
+    return hookPlayerPrototype(window.Engine);
   }
 
-  const timer = setInterval(() => {
-    hookMoveInput();
-    hookPlayerCtor();
-    if (hooked) clearInterval(timer);
-  }, 50);
-
-  // Fallback: if we captured player and it has a speed prop, scale directly too
-  function applyDirectSpeed() {
-    if (!capturedPlayer) return;
-    const props = ['speed', 'walkSpeed', 'moveSpeed', 'maxSpeed'];
-    for (const p of props) {
-      if (typeof capturedPlayer[p] === 'number' && !capturedPlayer['__pbt_orig_' + p]) {
-        capturedPlayer['__pbt_orig_' + p] = capturedPlayer[p];
-      }
-      if (capturedPlayer['__pbt_orig_' + p]) {
-        capturedPlayer[p] = capturedPlayer['__pbt_orig_' + p] * mult;
-      }
-    }
+  if (!tryHook()) {
+    const timer = setInterval(() => { if (tryHook()) clearInterval(timer); }, 20);
+    setTimeout(() => clearInterval(timer), 30000);
   }
 
   window.addEventListener('pbt:settingchange', e => {
     if (e.detail?.mod === MOD_ID && e.detail?.key === 'speed') {
       mult = parseFloat(e.detail.value) || DEFAULT;
-      applyDirectSpeed();
     }
   });
 
   window.__pbtModCleanup = window.__pbtModCleanup || {};
   window.__pbtModCleanup[MOD_ID] = function () {
-    clearInterval(timer);
-    if (capturedPlayer) {
-      for (const p of ['speed', 'walkSpeed', 'moveSpeed', 'maxSpeed']) {
-        if (capturedPlayer['__pbt_orig_' + p] !== undefined) {
-          capturedPlayer[p] = capturedPlayer['__pbt_orig_' + p];
-          delete capturedPlayer['__pbt_orig_' + p];
+    try {
+      const proto = window.Engine?.Player?.prototype;
+      if (proto?.__pbt_speed_hooked) {
+        // Reset the live player's speed before restoring the original
+        const p = window.__pbt_speed_player;
+        if (p && p.__pbt_speed_base !== null && p.__pbt_speed_base !== undefined) {
+          p.speed = p.__pbt_speed_base;
         }
+        proto.update = proto.__pbt_speed_orig_update;
+        proto.spawn  = proto.__pbt_speed_orig_spawn;
+        delete proto.__pbt_speed_hooked;
+        delete proto.__pbt_speed_orig_update;
+        delete proto.__pbt_speed_orig_spawn;
       }
-    }
+    } catch (e) {}
     delete window.__pbt_speed_mod;
   };
 })();
