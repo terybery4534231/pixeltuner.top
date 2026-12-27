@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PixlTuner
 // @namespace    https://github.com/terybery4534231/pixeltuner.top
-// @version      1.2.2
-// @description  Floating mod hub for pixlbricks.com (stealth + deep hooks + sliders + version badges)
+// @version      1.2.3
+// @description  Floating mod hub for pixlbricks.com (lexical probe + scene capture + sliders)
 // @match        https://pixlbricks.com/*
 // @match        https://www.pixlbricks.com/*
 // @grant        unsafeWindow
@@ -21,7 +21,7 @@
 
   const W  = unsafeWindow;
   const LS = W.localStorage;
-  const VERSION = '1.2.2';
+  const VERSION = '1.2.3';
 
   const PREFIX       = 'pbt_';
   const LS_STATE     = PREFIX + 'state';
@@ -38,7 +38,6 @@
 
   const lsGet = (k, fb = null) => { try { const v = LS.getItem(k); return v === null ? fb : v; } catch { return fb; } };
   const lsSet = (k, v) => { try { LS.setItem(k, String(v)); } catch {} };
-  const lsDel = (k) => { try { LS.removeItem(k); } catch {} };
 
   let state = { minimized: false, pos: null, tab: 'mods', ghost: false, stealth: true };
   try { Object.assign(state, JSON.parse(lsGet(LS_STATE, '{}'))); } catch {}
@@ -56,7 +55,7 @@
   const saveActive    = () => lsSet(LS_ACTIVE, JSON.stringify(active));
 
   // ============================================================
-  //  EARLY HOOKS (run before game scripts)
+  //  EARLY HOOKS
   // ============================================================
   function injectRaw(code, target) {
     try {
@@ -80,31 +79,19 @@
     window.__pbt_postFrame = window.__pbt_postFrame || [];
     window.__pbt_candidates = [];
 
-    function pbtIsCandidate(o) {
-      if (!o || typeof o !== 'object') return false;
-      try {
-        if (o.position && typeof o.position === 'object' && typeof o.position.x === 'number') return true;
-        if (o.pos && typeof o.pos === 'object' && typeof o.pos.x === 'number') return true;
-        if (typeof o.x === 'number' && typeof o.y === 'number') return true;
-        if (o.velocity && typeof o.velocity === 'object') return true;
-        if (typeof o.vx === 'number' || typeof o.vy === 'number' || typeof o.vz === 'number') return true;
-        if (o.userData && (o.userData.isPlayer || o.userData.player || o.userData.local)) return true;
-        if (o.isPlayer || o.isLocalPlayer || o.isCharacter) return true;
-        if (o.body && (o.body.position || o.body.velocity)) return true;
-        if (o.mesh && o.mesh.position && typeof o.mesh.position.x === 'number') return true;
-      } catch(e){}
-      return false;
-    }
     function pbtRecord(o) {
       try {
         if (!o || typeof o !== 'object') return;
         if (window.__pbt_candidates.length > 150) return;
         if (window.__pbt_candidates.includes(o)) return;
-        if (pbtIsCandidate(o)) window.__pbt_candidates.push(o);
+        if (o.position && typeof o.position.x === 'number') {
+          window.__pbt_candidates.push(o);
+        } else if (o.dead !== undefined || o.hp !== undefined) {
+          window.__pbt_candidates.push(o);
+        }
       } catch(e){}
     }
 
-    // Object tracking hooks
     try {
       const origPush = Array.prototype.push;
       Array.prototype.push = function() {
@@ -114,20 +101,13 @@
     } catch(e){}
     try {
       const origSet = Map.prototype.set;
-      Map.prototype.set = function(k, v) {
-        pbtRecord(v);
-        return origSet.call(this, k, v);
-      };
+      Map.prototype.set = function(k, v) { pbtRecord(v); return origSet.call(this, k, v); };
     } catch(e){}
     try {
       const origAdd = Set.prototype.add;
-      Set.prototype.add = function(v) {
-        pbtRecord(v);
-        return origAdd.call(this, v);
-      };
+      Set.prototype.add = function(v) { pbtRecord(v); return origAdd.call(this, v); };
     } catch(e){}
 
-    // WebSocket
     try {
       const OrigWS = window.WebSocket;
       if (OrigWS) {
@@ -163,7 +143,6 @@
       }
     } catch(e){}
 
-    // Event listeners capture
     try {
       const origAdd = EventTarget.prototype.addEventListener;
       EventTarget.prototype.addEventListener = function(type, fn, opts) {
@@ -186,7 +165,6 @@
       };
     } catch(e){}
 
-    // RAF capture + postFrame runner
     try {
       const origRaf = window.requestAnimationFrame;
       window.requestAnimationFrame = function(cb) {
@@ -201,16 +179,13 @@
           try { r = cb(t); } catch(e) { throw e; }
           try {
             var fns = window.__pbt_postFrame;
-            for (var i = 0; i < fns.length; i++) {
-              try { fns[i](t); } catch(e){}
-            }
+            for (var i = 0; i < fns.length; i++) { try { fns[i](t); } catch(e){} }
           } catch(e){}
           return r;
         });
       };
     } catch(e){}
 
-    // Canvas context capture
     try {
       const origGetContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function(type, attrs) {
@@ -222,6 +197,22 @@
         } catch(e){}
         return ctx;
       };
+    } catch(e){}
+
+    // Capture THREE scene/camera via WebGLRenderer.render
+    try {
+      var threeTimer = setInterval(function(){
+        if (window.THREE && window.THREE.WebGLRenderer && window.THREE.WebGLRenderer.prototype && !window.THREE.WebGLRenderer.prototype.__pbt_render_patched) {
+          window.THREE.WebGLRenderer.prototype.__pbt_render_patched = true;
+          var origRender = window.THREE.WebGLRenderer.prototype.render;
+          window.THREE.WebGLRenderer.prototype.render = function(scene, camera) {
+            try { window.__pbt_scene = scene; window.__pbt_camera = camera; window.__pbt_renderer = this; } catch(e){}
+            return origRender.apply(this, arguments);
+          };
+          clearInterval(threeTimer);
+        }
+      }, 20);
+      setTimeout(function(){ clearInterval(threeTimer); }, 20000);
     } catch(e){}
   })();
   `;
@@ -279,6 +270,33 @@
       window.__pbtNotifySetting = function(mod, key, value) {
         window.dispatchEvent(new CustomEvent('pbt:settingchange', { detail: { mod, key, value } }));
       };
+    `);
+  }
+
+  function injectLexicalProbe() {
+    injectRaw(`
+      (function(){
+        try {
+          if (typeof player !== 'undefined') {
+            window.__pbt_getPlayer = function(){ return player; };
+          }
+        } catch(e){}
+        try {
+          if (typeof state !== 'undefined') {
+            window.__pbt_getInputState = function(){ return state; };
+          }
+        } catch(e){}
+        try {
+          if (typeof keys !== 'undefined') {
+            window.__pbt_getKeys = function(){ return keys; };
+          }
+        } catch(e){}
+        try {
+          if (typeof cam !== 'undefined') {
+            window.__pbt_getCam = function(){ return cam; };
+          }
+        } catch(e){}
+      })();
     `);
   }
 
@@ -760,9 +778,27 @@
   }
 
   // ============================================================
-  //  OPTIONS TAB + DEEP REPORT
+  //  DEEP REPORT helpers
   // ============================================================
+  function getLatestSelfPosWS() {
+    try {
+      const sends = W.__pbt_hooks?.wsSend || [];
+      for (let i = sends.length - 1; i >= 0; i--) {
+        const d = sends[i].data;
+        if (d && d.includes('"type":"state"')) {
+          const m = d.match(/"s":\[([^\]]+)\]/);
+          if (m) {
+            const arr = m[1].split(',').map(Number);
+            if (arr.length >= 3 && arr.every(n => !Number.isNaN(n))) return arr;
+          }
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   function buildDeepReport() {
+    injectLexicalProbe();
     const h = W.__pbt_hooks || {};
     const out = [];
     const add = (title, arr) => {
@@ -774,37 +810,117 @@
     add('META', [
       'URL: ' + location.href,
       'Time: ' + new Date().toISOString(),
-      'UA: ' + navigator.userAgent
+      'UA: ' + navigator.userAgent,
+      'THREE: ' + (W.THREE ? 'r' + (W.THREE.REVISION || '?') : 'none'),
+      'sceneCaptured: ' + (W.__pbt_scene ? 'yes' : 'no')
     ]);
 
     add('WS_URLS (' + (h.ws?.length || 0) + ')', (h.ws || []).map(x => x.url));
-    add('WS_SEND (' + (h.wsSend?.length || 0) + ')', (h.wsSend || []).slice(-40).map(x => x.data));
-    add('WS_RECV (' + (h.wsRecv?.length || 0) + ')', (h.wsRecv || []).slice(-40).map(x => x.data));
+    add('WS_SEND (' + (h.wsSend?.length || 0) + ')', (h.wsSend || []).slice(-20).map(x => x.data));
+    add('WS_RECV (' + (h.wsRecv?.length || 0) + ')', (h.wsRecv || []).slice(-20).map(x => x.data));
 
-    add('LISTENERS (' + (h.listeners?.length || 0) + ')',
-      (h.listeners || []).map(l => `[${l.target}] ${l.type} => ${l.code}`));
+    // lexical player
+    try {
+      const p = W.__pbt_getPlayer ? W.__pbt_getPlayer() : null;
+      if (p) {
+        add('LEXICAL_PLAYER', ['FOUND']);
+        add('LEXICAL_PLAYER_KEYS', Object.keys(p).slice(0, 100));
+        const sample = {};
+        ['x','y','z','dead','hp','health','speed','walkSpeed','moveSpeed','vx','vy','vz','vel','velocity','pos','position'].forEach(k => {
+          try {
+            const v = p[k];
+            if (v === null || v === undefined) sample[k] = String(v);
+            else if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') sample[k] = v;
+            else if (typeof v === 'object') sample[k] = `[obj] x=${v.x} y=${v.y} z=${v.z}`;
+          } catch (e) { sample[k] = 'err'; }
+        });
+        add('LEXICAL_PLAYER_SAMPLE', [JSON.stringify(sample)]);
+      } else {
+        add('LEXICAL_PLAYER', ['not found']);
+      }
+    } catch (e) { add('LEXICAL_PLAYER', ['err: ' + e.message]); }
 
-    add('RAF_COUNT', [String(W.__pbt_rafCount || 0)]);
-    add('RAF_SNIPPETS (' + (h.raf?.length || 0) + ')', h.raf || []);
-    add('CANVAS_CTX', h.canvas || []);
+    // Physics / Engine
+    for (const name of ['Physics', 'Engine']) {
+      try {
+        const obj = W[name];
+        if (obj) {
+          const keys = Object.keys(obj);
+          add(name + '_KEYS (' + keys.length + ')', keys.slice(0, 120).map(k => {
+            try {
+              const v = obj[k];
+              return k + ': ' + typeof v + (typeof v === 'function' ? ' len=' + v.length : '');
+            } catch { return k; }
+          }));
+        } else add(name + '_KEYS', ['(none)']);
+      } catch (e) { add(name + '_KEYS', ['err: ' + e.message]); }
+    }
 
-    const globals = Object.keys(W).filter(k =>
-      /car|player|state|phys|game|scene|cam|level|track|brick|pix|ball|paddle|score|life|enemy|power|stage|world|input|keys|engine|render|canvas|audio|sound|bullet|laser|block|wall|grid|vel|pos|jump|speed|token|account/i.test(k)
-    );
-    add('GLOBALS_MATCH (' + globals.length + ')', globals.slice(0, 200));
+    try {
+      add('RUN_OWN_PHYSICS_SRC', [W.runOwnPhysics ? String(W.runOwnPhysics).slice(0, 2500) : '(none)']);
+    } catch {}
+    try {
+      add('RUN_TEST_PHYSICS_SRC', [W.runTestPhysics ? String(W.runTestPhysics).slice(0, 1200) : '(none)']);
+    } catch {}
 
-    add('CANDIDATES (' + (W.__pbt_candidates?.length || 0) + ')',
-      (W.__pbt_candidates || []).slice(0, 60).map((o, i) => {
-        try {
-          const pos = o.position || o.pos || o;
-          return `#${i} x=${pos?.x} y=${pos?.y} z=${pos?.z} keys=${Object.keys(o).slice(0,12).join(',')}`;
-        } catch { return `#${i} [unreadable]`; }
+    // Scene scan
+    try {
+      const scene = W.__pbt_scene;
+      if (scene) {
+        const selfPos = getLatestSelfPosWS();
+        const found = [];
+        scene.traverse(o => {
+          if (found.length >= 80) return;
+          let interesting = false;
+          try {
+            if (o.dead !== undefined || o.hp !== undefined || o.health !== undefined) interesting = true;
+            if (o.userData) {
+              for (const k in o.userData) {
+                const v = o.userData[k];
+                if (v && typeof v === 'object' && (v.dead !== undefined || v.hp !== undefined || v.x !== undefined)) { interesting = true; break; }
+              }
+            }
+            if (selfPos && o.position) {
+              const dx = o.position.x - selfPos[0], dy = o.position.y - selfPos[1], dz = o.position.z - selfPos[2];
+              if (Math.abs(dx) < 2 && Math.abs(dy) < 2 && Math.abs(dz) < 2) interesting = true;
+            }
+            if (o.name && /player|avatar|char|local|brick/i.test(o.name)) interesting = true;
+          } catch {}
+          if (interesting) {
+            let extra = '';
+            try { extra = ' keys=' + Object.keys(o).slice(0, 20).join(','); } catch {}
+            let ud = '';
+            try { if (o.userData) ud = ' ud=' + Object.keys(o.userData).slice(0, 10).join(','); } catch {}
+            const px = o.position ? o.position.x : '?', py = o.position ? o.position.y : '?', pz = o.position ? o.position.z : '?';
+            found.push(`type=${o.type} name=${o.name || ''} pos=(${px},${py},${pz}) children=${o.children?.length || 0}${ud}${extra}`);
+          }
+        });
+        add('SCENE_INTERESTING (' + found.length + ')', found);
+      } else add('SCENE_INTERESTING', ['(no scene captured)']);
+    } catch (e) { add('SCENE_INTERESTING', ['err: ' + e.message]); }
+
+    // Candidates sample (filter for dead/hp)
+    try {
+      const cands = W.__pbt_candidates || [];
+      const interesting = cands.filter(o => {
+        try { return o && (o.dead !== undefined || o.hp !== undefined || (o.userData && (o.userData.player || o.userData.isPlayer))); }
+        catch { return false; }
+      });
+      add('CANDIDATES_PLAYERLIKE (' + interesting.length + ')', interesting.slice(0, 30).map(o => {
+        try { return `keys=${Object.keys(o).slice(0, 20).join(',')} pos=${o.position ? o.position.x + ',' + o.position.y + ',' + o.position.z : '?'}`; }
+        catch { return 'err'; }
       }));
+    } catch {}
 
-    add('LISTENER_REFS_COUNT', [String(W.__pbt_listener_refs?.length || 0)]);
+    // Speed debug
+    try { if (W.__pbt_speed_debug) add('SPEED_DEBUG', [JSON.stringify(W.__pbt_speed_debug)]); } catch {}
+
     return out.join('\n');
   }
 
+  // ============================================================
+  //  OPTIONS TAB
+  // ============================================================
   function renderOptions(container) {
     container.innerHTML = '';
 
@@ -863,7 +979,7 @@
   }
 
   // ============================================================
-  //  Mod loading
+  //  Mod loading + boot
   // ============================================================
   async function loadMod(m) {
     if (active[m.id] === false) return;
@@ -875,11 +991,15 @@
     }
   }
 
-  // ============================================================
-  //  Boot
-  // ============================================================
   function boot() {
     injectBridge();
+    injectLexicalProbe();
+    let tries = 0;
+    const lexTimer = setInterval(() => {
+      injectLexicalProbe();
+      if (W.__pbt_getPlayer || ++tries > 20) clearInterval(lexTimer);
+    }, 500);
+
     applyState();
 
     (async () => {
