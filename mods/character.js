@@ -1,5 +1,5 @@
 // == Character (PixlTuner Mod) ==
-// @version 1.0.0
+// @version 1.0.1
 // Changes how YOUR character looks on YOUR screen only. Nothing is sent to the server.
 (function () {
   if (window.__pbt_character) return;
@@ -56,22 +56,24 @@
   function build() {
     const E = window.Engine;
     panel.textContent = '';
-    for (const [k, def] of Object.entries(E.DEFAULT_AVATAR || {})) {
-      const cur = saved[k] ?? (player && player.avatar && player.avatar[k]) ?? def;
-      if (k === 'face' && E.faceNames) {
-        const s = document.createElement('select');
-        for (const n of E.faceNames()) s.add(new Option(n, n, false, n === cur));
-        s.onchange = () => { saved[k] = s.value; save(); };
-        row(k, s);
-      } else if (typeof def === 'number' || /^#[0-9a-f]{6}$/i.test(def)) {
-        const c = document.createElement('input');
-        c.type = 'color';
-        c.value = toHex(cur);
-        c.oninput = () => { saved[k] = typeof def === 'number' ? parseInt(c.value.slice(1), 16) : c.value; save(); };
-        row(k, c);
-      }
+    const now = Object.assign({}, E.DEFAULT_AVATAR, player && player.avatar, saved);
+    ['Head', 'Torso', 'Arm 1', 'Arm 2', 'Leg 1', 'Leg 2'].forEach((name, i) => {
+      const c = document.createElement('input');
+      c.type = 'color';
+      c.value = toHex(now.c[i]);
+      c.oninput = () => {
+        saved.c = (saved.c || now.c).slice();
+        saved.c[i] = parseInt(c.value.slice(1), 16);
+        save();
+      };
+      row(name, c);
+    });
+    if (E.faceNames) {
+      const s = document.createElement('select');
+      for (const n of E.faceNames()) s.add(new Option(n, n, false, n === now.f));
+      s.onchange = () => { saved.f = s.value; save(); };
+      row('Face', s);
     }
-    if (!panel.children.length) panel.textContent = 'Unknown avatar format: ' + JSON.stringify(E.DEFAULT_AVATAR);
     const reset = document.createElement('button');
     reset.textContent = 'Reset look';
     reset.onclick = () => { saved = {}; save(); build(); };
