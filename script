@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PixlTuner
 // @namespace    https://github.com/terybery4534231/pixeltuner.top
-// @version      1.2.1
+// @version      1.2.2
 // @description  Floating mod hub for pixlbricks.com (stealth + deep hooks + sliders + version badges)
 // @match        https://pixlbricks.com/*
 // @match        https://www.pixlbricks.com/*
@@ -21,7 +21,7 @@
 
   const W  = unsafeWindow;
   const LS = W.localStorage;
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.2';
 
   const PREFIX       = 'pbt_';
   const LS_STATE     = PREFIX + 'state';
@@ -56,7 +56,7 @@
   const saveActive    = () => lsSet(LS_ACTIVE, JSON.stringify(active));
 
   // ============================================================
-  //  EARLY HOOKS
+  //  EARLY HOOKS (run before game scripts)
   // ============================================================
   function injectRaw(code, target) {
     try {
@@ -77,7 +77,57 @@
     window.__pbt_hooks = { ws: [], wsSend: [], wsRecv: [], listeners: [], raf: [], canvas: [] };
     window.__pbt_listener_refs = [];
     window.__pbt_rafCount = 0;
+    window.__pbt_postFrame = window.__pbt_postFrame || [];
+    window.__pbt_candidates = [];
 
+    function pbtIsCandidate(o) {
+      if (!o || typeof o !== 'object') return false;
+      try {
+        if (o.position && typeof o.position === 'object' && typeof o.position.x === 'number') return true;
+        if (o.pos && typeof o.pos === 'object' && typeof o.pos.x === 'number') return true;
+        if (typeof o.x === 'number' && typeof o.y === 'number') return true;
+        if (o.velocity && typeof o.velocity === 'object') return true;
+        if (typeof o.vx === 'number' || typeof o.vy === 'number' || typeof o.vz === 'number') return true;
+        if (o.userData && (o.userData.isPlayer || o.userData.player || o.userData.local)) return true;
+        if (o.isPlayer || o.isLocalPlayer || o.isCharacter) return true;
+        if (o.body && (o.body.position || o.body.velocity)) return true;
+        if (o.mesh && o.mesh.position && typeof o.mesh.position.x === 'number') return true;
+      } catch(e){}
+      return false;
+    }
+    function pbtRecord(o) {
+      try {
+        if (!o || typeof o !== 'object') return;
+        if (window.__pbt_candidates.length > 150) return;
+        if (window.__pbt_candidates.includes(o)) return;
+        if (pbtIsCandidate(o)) window.__pbt_candidates.push(o);
+      } catch(e){}
+    }
+
+    // Object tracking hooks
+    try {
+      const origPush = Array.prototype.push;
+      Array.prototype.push = function() {
+        for (let i = 0; i < arguments.length; i++) pbtRecord(arguments[i]);
+        return origPush.apply(this, arguments);
+      };
+    } catch(e){}
+    try {
+      const origSet = Map.prototype.set;
+      Map.prototype.set = function(k, v) {
+        pbtRecord(v);
+        return origSet.call(this, k, v);
+      };
+    } catch(e){}
+    try {
+      const origAdd = Set.prototype.add;
+      Set.prototype.add = function(v) {
+        pbtRecord(v);
+        return origAdd.call(this, v);
+      };
+    } catch(e){}
+
+    // WebSocket
     try {
       const OrigWS = window.WebSocket;
       if (OrigWS) {
@@ -113,6 +163,7 @@
       }
     } catch(e){}
 
+    // Event listeners capture
     try {
       const origAdd = EventTarget.prototype.addEventListener;
       EventTarget.prototype.addEventListener = function(type, fn, opts) {
@@ -135,6 +186,7 @@
       };
     } catch(e){}
 
+    // RAF capture + postFrame runner
     try {
       const origRaf = window.requestAnimationFrame;
       window.requestAnimationFrame = function(cb) {
@@ -144,10 +196,21 @@
             window.__pbt_hooks.raf.push(String(cb).slice(0, 600));
           }
         } catch(e){}
-        return origRaf.call(window, cb);
+        return origRaf.call(window, function(t) {
+          var r;
+          try { r = cb(t); } catch(e) { throw e; }
+          try {
+            var fns = window.__pbt_postFrame;
+            for (var i = 0; i < fns.length; i++) {
+              try { fns[i](t); } catch(e){}
+            }
+          } catch(e){}
+          return r;
+        });
       };
     } catch(e){}
 
+    // Canvas context capture
     try {
       const origGetContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function(type, attrs) {
@@ -253,16 +316,13 @@
   })();
 
   // ============================================================
-  //  Version extraction (NEW in 1.2.1)
+  //  Version extraction
   // ============================================================
   function extractVersion(code) {
-    // 1) @version metadata (best)
     let m = code.match(/@version\s+([0-9][0-9.a-z-]*)/i);
     if (m) return m[1];
-    // 2) vN.N.N
     m = code.match(/\bv(\d+(?:\.\d+)+)\b/i);
     if (m) return m[1];
-    // 3) vN (e.g. "Mod v2")
     m = code.match(/\bv(\d+)\b/i);
     if (m) return m[1];
     return null;
@@ -492,7 +552,6 @@
     }
   }
 
-  // ghost-mode triple tap on roster
   let ghostTaps = 0, ghostT = null;
   document.addEventListener('pointerdown', e => {
     if (!(state.ghost && state.minimized)) return;
@@ -553,7 +612,6 @@
       const card = document.createElement('div');
       card.style.cssText = 'padding:9px; background:#26292c; border-radius:6px; display:flex; flex-direction:column; gap:7px;';
 
-      // ── info block with version badge ──
       const info = document.createElement('div');
 
       const nameRow = document.createElement('div');
@@ -734,6 +792,14 @@
       /car|player|state|phys|game|scene|cam|level|track|brick|pix|ball|paddle|score|life|enemy|power|stage|world|input|keys|engine|render|canvas|audio|sound|bullet|laser|block|wall|grid|vel|pos|jump|speed|token|account/i.test(k)
     );
     add('GLOBALS_MATCH (' + globals.length + ')', globals.slice(0, 200));
+
+    add('CANDIDATES (' + (W.__pbt_candidates?.length || 0) + ')',
+      (W.__pbt_candidates || []).slice(0, 60).map((o, i) => {
+        try {
+          const pos = o.position || o.pos || o;
+          return `#${i} x=${pos?.x} y=${pos?.y} z=${pos?.z} keys=${Object.keys(o).slice(0,12).join(',')}`;
+        } catch { return `#${i} [unreadable]`; }
+      }));
 
     add('LISTENER_REFS_COUNT', [String(W.__pbt_listener_refs?.length || 0)]);
     return out.join('\n');
