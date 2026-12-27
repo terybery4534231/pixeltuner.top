@@ -1,4 +1,4 @@
-// == Jump Power Slider (PixlTuner Mod) ==
+// == Jump Power Slider (PixlTuner Mod v2) ==
 (function () {
   if (window.__pbt_jump_mod) return;
   window.__pbt_jump_mod = true;
@@ -10,23 +10,21 @@
   let mult = parseFloat(localStorage.getItem(KEY) || DEFAULT) || DEFAULT;
   let player = null;
   let origJump = null;
-  let hooked = false;
-  let lastJumpTime = 0;
+  let turboHooked = false;
 
   function findPlayer() {
     const names = ['player', 'character', 'avatar', 'localPlayer', 'me', 'entity', 'hero', 'pawn', 'brick'];
     for (const n of names) {
       const o = window[n];
-      if (o && typeof o === 'object' && (o.jumpPower !== undefined || o.jumpForce !== undefined || o.jumpSpeed !== undefined || o.jump !== undefined || o.velocity || o.vy !== undefined)) {
-        return o;
-      }
+      if (o && typeof o === 'object' && (o.jumpPower !== undefined || o.jumpForce !== undefined || o.vy !== undefined || o.velocity)) return o;
     }
     for (const k of Object.keys(window)) {
       try {
         const o = window[k];
         if (!o || typeof o !== 'object') continue;
         if (o.jumpPower !== undefined || o.jumpForce !== undefined) return o;
-        if (o.vy !== undefined || o.velocity?.y !== undefined) return o;
+        if (o.velocity && typeof o.velocity.y === 'number') return o;
+        if (typeof o.vy === 'number') return o;
       } catch {}
     }
     return null;
@@ -45,71 +43,65 @@
     return false;
   }
 
-  function boostVertical() {
-    if (!player || mult === 1) return;
-    const now = performance.now();
-    if (now - lastJumpTime < 40) return;
-    lastJumpTime = now;
+  function findJumpRefs() {
+    const refs = window.__pbt_listener_refs || [];
+    return refs.filter(r => {
+      if (!r || typeof r.fn !== 'function') return false;
+      if (r.target === '#jumpBtn') return true;
+      if (r.type === 'keydown' && /space|jump|arrowup|keyw/i.test(r.code || '')) return true;
+      return false;
+    });
+  }
 
-    const targets = [];
-    if (player.velocity) targets.push(player.velocity);
-    if (player.vel) targets.push(player.vel);
-    if (player.v) targets.push(player.v);
-    targets.push(player);
+  function fireJumpRef(ref) {
+    try {
+      const fakeEv = {
+        type: ref.type,
+        code: 'Space',
+        key: ' ',
+        preventDefault() {},
+        stopPropagation() {},
+        target: ref.el,
+        currentTarget: ref.el
+      };
+      ref.fn.call(ref.el, fakeEv);
+    } catch {}
+  }
 
-    for (const o of targets) {
-      if (!o) continue;
-      if (typeof o.y === 'number' && !('x' in o)) {
-        o.y *= mult;
-        return;
-      }
-      if (typeof o.vy === 'number') { o.vy *= mult; return; }
-      if (typeof o.yVel === 'number') { o.yVel *= mult; return; }
+  function installTurbo() {
+    if (turboHooked) return;
+    turboHooked = true;
+
+    const triggerTurbo = () => {
+      if (mult <= 1.01) return;
+      const refs = findJumpRefs();
+      if (!refs.length) return;
+      const times = Math.min(20, Math.round((mult - 1) * 12) + 2);
+      let i = 0;
+      const iv = setInterval(() => {
+        refs.forEach(fireJumpRef);
+        if (++i >= times) clearInterval(iv);
+      }, 25);
+    };
+
+    window.addEventListener('keydown', e => {
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') triggerTurbo();
+    }, true);
+
+    const jb = document.getElementById('jumpBtn');
+    if (jb) {
+      jb.addEventListener('pointerdown', triggerTurbo, true);
+      jb.addEventListener('touchstart', triggerTurbo, { capture: true, passive: true });
     }
   }
 
-  function apply(m) {
-    mult = parseFloat(m) || DEFAULT;
+  function apply(v) {
+    mult = parseFloat(v) || DEFAULT;
     if (!player) player = findPlayer();
-    if (!player) return;
 
-    if (applyDirect(mult)) return;
+    if (player && applyDirect(mult)) return;
 
-    if (!hooked) {
-      hooked = true;
-
-      const scheduleBoost = () => {
-        boostVertical();
-        setTimeout(boostVertical, 20);
-        setTimeout(boostVertical, 60);
-      };
-
-      window.addEventListener('keydown', e => {
-        if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
-          scheduleBoost();
-        }
-      }, true);
-
-      const jb = document.getElementById('jumpBtn');
-      if (jb) {
-        jb.addEventListener('pointerdown', scheduleBoost, true);
-        jb.addEventListener('touchstart', scheduleBoost, { capture: true, passive: true });
-      }
-
-      // Also catch programmatic jump requests if game exposes one
-      ['jump', 'doJump', 'tryJump'].forEach(fn => {
-        if (typeof window[fn] === 'function' && !window[fn].__pbt_wrapped) {
-          const orig = window[fn];
-          const wrapped = function () {
-            const r = orig.apply(this, arguments);
-            scheduleBoost();
-            return r;
-          };
-          wrapped.__pbt_wrapped = true;
-          window[fn] = wrapped;
-        }
-      });
-    }
+    if (mult > 1.01) installTurbo();
   }
 
   window.addEventListener('pbt:settingchange', e => {
@@ -118,17 +110,10 @@
     }
   });
 
-  const wait = setInterval(() => {
-    player = findPlayer();
-    if (player) {
-      clearInterval(wait);
-      apply(mult);
-    }
-  }, 400);
+  apply(mult);
 
   window.__pbtModCleanup = window.__pbtModCleanup || {};
   window.__pbtModCleanup[MOD_ID] = function () {
-    clearInterval(wait);
     if (player && origJump !== null) {
       const props = ['jumpPower', 'jumpForce', 'jumpSpeed', 'jumpVel', 'jumpHeight', 'jump'];
       for (const p of props) {
